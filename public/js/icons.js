@@ -9,7 +9,7 @@ export function groupColor(group) {
     case 'red': return '#ED2939';
     case 'yellow': return '#FFD700';
     case 'green': return '#3CB043';
-    case 'dark-blue': return '#1F4E79';
+    case 'dark-blue': return '#2B5BAE';
     case 'railroad': return '#222';
     case 'utility': return '#666';
     default: return '#bbb';

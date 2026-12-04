@@ -10,38 +10,19 @@ export function buildBoard(squares) {
     if (!cell) continue;
 
     cell.innerHTML = '';
-
-    // Add click handler to show property info
+    cell.title = s.name;
     cell.addEventListener('click', () => showPropertyInfo(i));
+
     const anchor = document.createElement('div');
     anchor.id = `cell${i}anchor`;
     anchor.className = 'cell-anchor';
     cell.appendChild(anchor);
-
-    const holder = document.createElement('div');
-    holder.id = `cell${i}positionholder`;
-    holder.className = 'cell-position-holder';
-    anchor.appendChild(holder);
 
     const name = document.createElement('div');
     name.id = `cell${i}name`;
     name.className = 'cell-name';
     name.textContent = s.name;
     anchor.appendChild(name);
-
-    if (s.type === 'property' || s.type === 'railroad' || s.type === 'utility') {
-      const owner = document.createElement('div');
-      owner.id = `cell${i}owner`;
-      owner.className = 'cell-owner';
-      anchor.appendChild(owner);
-    }
-
-    // Property color - color the entire cell
-    if (s.type === 'property') {
-      const color = groupColor(s.group);
-      cell.style.backgroundColor = color;
-      cell.setAttribute('data-band-color', color);
-    }
 
     // Icons for special squares (and utilities/railroads)
     const asset = assetForSquare(s);
@@ -50,11 +31,40 @@ export function buildBoard(squares) {
       center.className = 'cell-center';
       const img = document.createElement('img');
       img.src = `https://raw.githubusercontent.com/whobcode/intrepimages/main/board/${asset}`;
-      img.alt = `${s.name} — board square icon`;
-      img.title = `Board icon for ${s.name}`;
+      img.alt = '';
       center.appendChild(img);
       anchor.appendChild(center);
     }
+
+    if (s.price) {
+      const price = document.createElement('div');
+      price.className = 'cell-price';
+      price.textContent = `$${s.price}`;
+      anchor.appendChild(price);
+    }
+
+    if (s.type === 'property' || s.type === 'railroad' || s.type === 'utility') {
+      const owner = document.createElement('div');
+      owner.id = `cell${i}owner`;
+      owner.className = 'cell-owner';
+      cell.appendChild(owner);
+    }
+
+    // Streets get a color band on their inside edge
+    if (s.type === 'property') {
+      cell.classList.add('has-band');
+      cell.style.setProperty('--band-color', groupColor(s.group));
+      const houses = document.createElement('div');
+      houses.id = `cell${i}houses`;
+      houses.className = 'cell-houses';
+      cell.appendChild(houses);
+    }
+
+    // Tokens sit above everything else in the cell
+    const holder = document.createElement('div');
+    holder.id = `cell${i}positionholder`;
+    holder.className = 'cell-position-holder';
+    cell.appendChild(holder);
   }
   markBoardBuilt();
 }
@@ -81,30 +91,58 @@ function assetForSquare(square) {
 export function updateOwners(gameState) {
   if (!state.boardBuilt) return;
   for (const sq of gameState.squares) {
+    const cell = document.getElementById(`cell${sq.id}`);
     const ownerEl = document.getElementById(`cell${sq.id}owner`);
-    if (!ownerEl) continue;
-    if (sq.ownerId === undefined) {
-      ownerEl.style.display = 'none';
-    } else {
-      ownerEl.style.display = 'block';
-      const owner = gameState.players.find(p => p.id === sq.ownerId);
-      ownerEl.style.backgroundColor = owner ? owner.color : '#000';
-      ownerEl.title = owner ? owner.name : '';
+    if (!cell || !ownerEl) continue;
+    const owner = sq.ownerId === undefined ? null : gameState.players.find(p => p.id === sq.ownerId);
+    cell.classList.toggle('owned', !!owner);
+    cell.classList.toggle('mortgaged', !!sq.mortgaged);
+    cell.style.setProperty('--owner', owner ? owner.color : 'transparent');
+    ownerEl.style.display = owner ? 'block' : 'none';
+    cell.title = owner ? `${sq.name} (owned by ${owner.name})` : sq.name;
+
+    const housesEl = document.getElementById(`cell${sq.id}houses`);
+    if (housesEl) {
+      const n = sq.houses || 0;
+      const key = String(n);
+      if (housesEl.dataset.n !== key) {
+        housesEl.dataset.n = key;
+        housesEl.replaceChildren(...(n >= 5
+          ? [Object.assign(document.createElement('span'), { className: 'hotel' })]
+          : Array.from({ length: n }, () => Object.assign(document.createElement('span'), { className: 'house' }))));
+      }
     }
   }
 }
 
+// Tokens are kept between updates and only moved when a player's square changes,
+// so the drop-in animation plays for the token that actually moved.
+const tokens = new Map();
+
 export function updateTokens(gameState) {
-  document.querySelectorAll('.cell-position-holder').forEach(el => el.innerHTML = '');
+  const seen = new Set();
+  document.querySelectorAll('.cell.is-current-cell').forEach(el => el.classList.remove('is-current-cell'));
   for (const p of gameState.players) {
-    const cell = document.getElementById(`cell${p.position}positionholder`);
-    if (cell) {
-      const token = document.createElement('div');
+    if (p.bankrupt) continue;
+    const holder = document.getElementById(`cell${p.position}positionholder`);
+    if (!holder) continue;
+    seen.add(p.id);
+    let token = tokens.get(p.id);
+    if (!token) {
+      token = document.createElement('div');
       token.className = 'cell-position';
-      token.title = p.name;
-      token.style.backgroundColor = p.color;
-      cell.appendChild(token);
+      tokens.set(p.id, token);
     }
+    token.title = p.name;
+    token.textContent = (p.name || '?').trim().charAt(0).toUpperCase();
+    token.style.backgroundColor = p.color;
+    if (token.parentElement !== holder) holder.appendChild(token);
+    const isCurrent = p.id === gameState.currentPlayerId;
+    token.classList.toggle('is-current', isCurrent);
+    if (isCurrent) document.getElementById(`cell${p.position}`)?.classList.add('is-current-cell');
+  }
+  for (const [id, token] of tokens) {
+    if (!seen.has(id)) { token.remove(); tokens.delete(id); }
   }
 }
 
@@ -211,9 +249,15 @@ function showPropertyInfo(squareId) {
 
   // Current status
   const owner = sq.ownerId !== undefined ? gs.players.find(p => p.id === sq.ownerId) : null;
-  ownerEl.innerHTML = owner
-    ? `<strong>Owner:</strong> <span style="color:${owner.color}">${owner.name}</span>`
-    : '<strong>Owner:</strong> Unowned';
+  ownerEl.innerHTML = '<strong>Owner:</strong> ';
+  if (owner) {
+    const span = document.createElement('span');
+    span.textContent = owner.name;
+    span.style.color = owner.color; // assigned as a style value, so it cannot inject markup
+    ownerEl.appendChild(span);
+  } else {
+    ownerEl.appendChild(document.createTextNode('Unowned'));
+  }
 
   if (isProperty) {
     const houses = sq.houses || 0;

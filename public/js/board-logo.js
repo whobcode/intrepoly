@@ -3,32 +3,12 @@
 let logos = [];
 let currentLogoIndex = 0;
 let cycleInterval = null;
-const logoContainer = null;
 
 export async function initBoardLogoCycling() {
-  // Create logo container in board center if it doesn't exist
-  const boardCenter = document.getElementById('board-center-cell');
-  if (!boardCenter) return;
-
-  const logoDiv = document.createElement('div');
-  logoDiv.id = 'board-logo-container';
-  logoDiv.style.cssText = `
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 10;
-    width: 100%;
-    height: 100%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    overflow: hidden;
-  `;
-  boardCenter.style.position = 'relative';
-  boardCenter.style.overflow = 'hidden';
-  boardCenter.appendChild(logoDiv);
+  // The logo sits in its own slot above the turn controls in the board center
+  const logoDiv = document.getElementById('board-logo-slot');
+  if (!logoDiv || logoDiv.dataset.ready) return;
+  logoDiv.dataset.ready = '1';
 
   // Fetch logos from whobcode/logos repository
   try {
@@ -65,7 +45,10 @@ export async function initBoardLogoCycling() {
 function displayLogo(container, index) {
   if (logos.length === 0) return;
   const logo = logos[index % logos.length];
-  container.innerHTML = `<img src="${logo.url}" alt="Board logo" style="width: 100%; height: 100%; object-fit: cover;" />`;
+  const img = document.createElement('img');
+  img.src = logo.url;
+  img.alt = 'whoBmonopoly';
+  container.replaceChildren(img);
 }
 
 function startCycling(container) {

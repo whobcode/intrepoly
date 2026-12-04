@@ -95,8 +95,9 @@ function onOpen() {
 function onWelcome(payload) {
   // payload.id is stored in state by api.js; nothing extra here.
   hideStatus(); // connected
-  // AI agents will be auto-filled by the server when the game starts
-  // No manual AI/local count selection needed anymore
+  // The game state can arrive before we know which seat is ours (rejoining after a reload),
+  // so redraw once the seat is known; otherwise our own turn shows no buttons.
+  if (window.__state?.lastGameState) onState(window.__state.lastGameState);
 }
 
 function onState(gameState) {
@@ -129,7 +130,10 @@ function onState(gameState) {
   // Presence update
   if (gameState._presence) {
     const p = document.getElementById('presence');
-    if (p) p.textContent = `Players: ${gameState._presence.players} — Viewers: ${gameState._presence.spectators}`;
+    if (p) {
+      const { players = 0, spectators = 0 } = gameState._presence;
+      p.textContent = `${players} online${spectators ? ` · ${spectators} watching` : ''}`;
+    }
   }
 
   // Game over overlay
@@ -140,9 +144,14 @@ function onState(gameState) {
       document.getElementById('gameover-winner').textContent = winner ? `${winner.name} wins!` : 'Game finished.';
       // Final standings by money desc
       const standings = [...gameState.players].sort((a,b)=> (b.money||0)-(a.money||0));
-      const list = standings.map(p => `<div>${p.name}: $${p.money}${p.bankrupt?' (bankrupt)':''}</div>`).join('');
       const box = document.getElementById('final-standings');
-      if (box) box.innerHTML = list;
+      if (box) {
+        box.replaceChildren(...standings.map(p => {
+          const row = document.createElement('div');
+          row.textContent = `${p.name}: $${p.money}${p.bankrupt ? ' (bankrupt)' : ''}`;
+          return row;
+        }));
+      }
       overlay.style.display = 'block';
       const newBtn = document.getElementById('newgamebtn');
       if (newBtn) newBtn.onclick = () => { window.location.hash = ''; window.location.reload(); };
@@ -156,12 +165,72 @@ function onState(gameState) {
     const isMyTurn = gameState.currentPlayerId === state.playerId;
     const canRoll = gameState.turnState === 'rolling' || gameState.turnState === undefined;
     rollDiceBtn.disabled = !isMyTurn || !canRoll;
+    // Jail options before rolling
+    const me = gameState.players.find(p => p.id === state.playerId);
+    const inJailNow = !!(isMyTurn && canRoll && me?.inJail);
+    const payFineBtn = document.getElementById('payjailfine');
+    const jailCardBtn = document.getElementById('usejailcard');
+    if (payFineBtn) {
+      payFineBtn.style.display = inJailNow ? '' : 'none';
+      payFineBtn.disabled = !inJailNow || (me?.money ?? 0) < 50;
+    }
+    if (jailCardBtn) {
+      const hasCard = !!(me?.chanceJailCard || me?.communityChestJailCard);
+      jailCardBtn.style.display = inJailNow && hasCard ? '' : 'none';
+    }
   } else {
     rollDiceBtn.disabled = true;
   }
 
+  updateActions(gameState);
+
   // If this is the first state we received after Start, ensure status is hidden
   hideStatus();
+}
+
+// Show only the moves that make sense right now, and say whose turn it is.
+let lastAuctionKey = null;
+function updateActions(gs) {
+  const me = gs.players.find(p => p.id === state.playerId);
+  const current = gs.players.find(p => p.id === gs.currentPlayerId);
+  const finished = gs.status === 'finished';
+  const myTurn = !!me && !me.bankrupt && !finished && gs.currentPlayerId === state.playerId;
+  const ts = gs.turnState;
+  const rolling = ts === 'rolling' || ts === undefined;
+  const landed = myTurn && ts === 'LandedOnUnownedProperty';
+  const show = (id, on) => { const el = document.getElementById(id); if (el) el.hidden = !on; };
+
+  show('nextbutton', myTurn && rolling);
+  show('buy-btn', landed);
+  show('startauction', landed || !!gs.auction);
+  show('endturn', myTurn && (ts === 'ended' || ts === 'acting'));
+
+  const buy = document.getElementById('buy-btn');
+  if (buy && landed) {
+    const sq = gs.squares[me.position];
+    buy.value = sq?.price ? `Buy for $${sq.price}` : 'Buy';
+    buy.disabled = (me.money ?? 0) < (sq?.price ?? 0);
+  }
+  const auctionBtn = document.getElementById('startauction');
+  if (auctionBtn) auctionBtn.value = gs.auction ? 'View auction' : 'Auction';
+
+  const hint = document.getElementById('turn-hint');
+  if (hint) {
+    let text = '';
+    if (finished) text = 'Game over.';
+    else if (gs.auction) text = `${gs.squares[gs.auction.squareId]?.name || 'A property'} is up for auction.`;
+    else if (myTurn && rolling) text = me.inJail ? "You're in jail. Roll for doubles or pay your way out." : 'Your turn. Roll the dice!';
+    else if (landed) text = `Buy ${gs.squares[me.position]?.name || 'it'} or put it up for auction.`;
+    else if (myTurn) text = 'Build, trade, or end your turn.';
+    else if (me?.bankrupt) text = "You're bankrupt. Watching the rest of the game.";
+    else if (current) text = `Waiting for ${current.name}…`;
+    hint.textContent = text;
+  }
+
+  // Everyone can bid, so open the auction for each player once when it starts
+  const key = gs.auction ? `${gs.turn}-${gs.auction.squareId}` : null;
+  if (key && key !== lastAuctionKey && me && !me.bankrupt) openAuctionModal();
+  lastAuctionKey = key;
 }
 
 function onError(err) {
@@ -228,6 +297,10 @@ if (buyBtn) buyBtn.onclick = buyProperty;
 if (tradeBtn) tradeBtn.onclick = openTrade;
 const endTurnBtn = document.getElementById('endturn');
 if (endTurnBtn) endTurnBtn.onclick = () => send('endTurn');
+const payFineBtnEl = document.getElementById('payjailfine');
+if (payFineBtnEl) payFineBtnEl.onclick = () => send('payJailFine');
+const jailCardBtnEl = document.getElementById('usejailcard');
+if (jailCardBtnEl) jailCardBtnEl.onclick = () => send('useJailCard');
 const buildBtn = document.getElementById('build');
 if (buildBtn) buildBtn.onclick = () => {
   const id = prompt('Build on which square id?');
@@ -247,9 +320,10 @@ const startAuctionBtn = document.getElementById('startauction');
 if (startAuctionBtn) startAuctionBtn.onclick = () => {
   const gs = window.__state?.lastGameState;
   if (!gs) return;
-  const sq = gs.squares[gs.players.find(p=>p.id===gs.currentPlayerId)?.position || 0];
-  const id = prompt('Start auction for which square id?', (sq?.id ?? 0).toString());
-  if (id) send('startAuction', { squareId: parseInt(id, 10) });
+  // You can only auction the unowned property you just landed on (same as declining to buy it).
+  if (gs.currentPlayerId === state.playerId && gs.turnState === 'LandedOnUnownedProperty') {
+    send('startAuction');
+  }
   openAuctionModal();
 };
 
@@ -399,16 +473,25 @@ window.addEventListener('DOMContentLoaded', async () => {
     const username = document.getElementById('username').value.trim();
     const password = document.getElementById('password').value;
     if (email && username && password) {
-      await (await import('./auth.js')).signup(email, username, password);
-      await refreshAuth();
-      alert('Account created! Please check your email to verify your account.');
+      try {
+        await (await import('./auth.js')).signup(email, username, password);
+        await refreshAuth();
+        alert('Account created! Please check your email to verify your account, then sign in.');
+      } catch (err) {
+        alert(err?.message || 'Sign up failed.');
+      }
     }
   };
   if (loginEmailBtn) loginEmailBtn.onclick = async () => {
     const email = document.getElementById('email').value.trim();
     const password = document.getElementById('password').value;
     if (email && password) {
-      await (await import('./auth.js')).loginEmail(email, password);
+      try {
+        await (await import('./auth.js')).loginEmail(email, password);
+      } catch (err) {
+        alert(err?.message || 'Sign in failed.');
+        return;
+      }
       await refreshAuth();
       closeLogin();
       // Redirect to menu page after successful login
@@ -483,13 +566,17 @@ function openTrade() {
   if (!modal) return;
   refreshTradeModal(window.__state?.lastGameState);
   modal.style.display = 'block';
+  document.getElementById('tradetarget').onchange = () => refreshTradeModal(window.__state?.lastGameState);
   document.getElementById('proposetrade').onclick = () => {
+    const targetSel = document.getElementById('tradetarget');
+    const offerProps = document.getElementById('offerProps');
+    const requestProps = document.getElementById('requestProps');
     const to = parseInt(targetSel.value, 10);
     const offerMoney = parseInt(document.getElementById('offerMoney').value || '0', 10) || 0;
     const requestMoney = parseInt(document.getElementById('requestMoney').value || '0', 10) || 0;
     const offerPropsSel = Array.from(offerProps.selectedOptions).map(o => parseInt(o.value, 10));
     const requestPropsSel = Array.from(requestProps.selectedOptions).map(o => parseInt(o.value, 10));
-    if (to) {
+    if (Number.isInteger(to)) {
       send('proposeTrade', {
         recipientId: to,
         offer: { money: offerMoney, properties: offerPropsSel, jailCards: 0 },
@@ -508,6 +595,10 @@ function refreshTradeModal(gs) {
   const targetSel = document.getElementById('tradetarget');
   const offerProps = document.getElementById('offerProps');
   const requestProps = document.getElementById('requestProps');
+  // Keep what the player already picked: this runs on every game update while the modal is open
+  const keepTarget = targetSel.value;
+  const keepOffer = new Set(Array.from(offerProps.selectedOptions, o => o.value));
+  const keepRequest = new Set(Array.from(requestProps.selectedOptions, o => o.value));
   targetSel.innerHTML = '';
   offerProps.innerHTML = '';
   requestProps.innerHTML = '';
@@ -518,9 +609,11 @@ function refreshTradeModal(gs) {
       targetSel.appendChild(opt);
     }
   }
+  if (keepTarget && [...targetSel.options].some(o => o.value === keepTarget)) targetSel.value = keepTarget;
+  const targetId = parseInt(targetSel.value, 10);
   // Group properties by owner and color
   const mine = gs.squares.filter(s => s.ownerId === window.__state.playerId);
-  const theirs = gs.squares.filter(s => s.ownerId !== undefined && gs.players.find(p => p.id === s.ownerId)?.id !== window.__state.playerId);
+  const theirs = gs.squares.filter(s => s.ownerId !== undefined && s.ownerId === targetId);
   const groupLabel = g => g?.replace('-', ' ') || 'misc';
   const addGrouped = (list, squares) => {
     const byGroup = new Map();
@@ -543,6 +636,8 @@ function refreshTradeModal(gs) {
   };
   addGrouped(offerProps, mine);
   addGrouped(requestProps, theirs);
+  for (const o of offerProps.options) o.selected = keepOffer.has(o.value);
+  for (const o of requestProps.options) o.selected = keepRequest.has(o.value);
   // Accept/reject visibility
   const acceptBtn = document.getElementById('accepttrade');
   const rejectBtn = document.getElementById('rejecttrade');
@@ -555,79 +650,6 @@ function refreshTradeModal(gs) {
   }
 }
 
-// Mobile responsive functionality
-function initMobileResponsiveness() {
-  const moneybarwrap = document.getElementById('moneybarwrap');
-  const boardwrap = document.getElementById('boardwrap');
-  const control = document.getElementById('control');
-
-  // Check if we're on mobile
-  function isMobile() {
-    return window.innerWidth <= 767;
-  }
-
-  // Toggle player list visibility on mobile
-  function togglePlayerList() {
-    if (isMobile() && moneybarwrap) {
-      moneybarwrap.classList.toggle('show-mobile');
-    }
-  }
-
-  // Create toggle button for player list on mobile
-  function createMobileToggle() {
-    if (isMobile() && !document.getElementById('toggle-players')) {
-      const toggleBtn = document.createElement('button');
-      toggleBtn.id = 'toggle-players';
-      toggleBtn.textContent = '👥';
-      toggleBtn.title = 'Toggle player list';
-      toggleBtn.style.display = 'block';
-      toggleBtn.addEventListener('click', togglePlayerList);
-      document.body.appendChild(toggleBtn);
-    } else if (!isMobile() && document.getElementById('toggle-players')) {
-      document.getElementById('toggle-players').remove();
-      if (moneybarwrap) {
-        moneybarwrap.classList.remove('show-mobile');
-      }
-    }
-  }
-
-  // Adjust control button sizing on mobile
-  function adjustControlButtons() {
-    const buttons = document.querySelectorAll('.control-button');
-    if (isMobile()) {
-      buttons.forEach(btn => {
-        btn.style.flex = '0 0 auto';
-        btn.style.minWidth = '60px';
-      });
-    }
-  }
-
-  // Handle viewport changes
-  window.addEventListener('resize', () => {
-    createMobileToggle();
-    adjustControlButtons();
-  });
-
-  // Initial setup
-  createMobileToggle();
-  adjustControlButtons();
-
-  // Close player list when clicking elsewhere on mobile
-  document.addEventListener('click', (e) => {
-    if (isMobile() && moneybarwrap && moneybarwrap.classList.contains('show-mobile')) {
-      if (!moneybarwrap.contains(e.target) && !e.target.matches('#toggle-players') && !e.target.closest('#toggle-players')) {
-        moneybarwrap.classList.remove('show-mobile');
-      }
-    }
-  });
-}
-
-// Initialize mobile responsiveness after DOM is ready
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', initMobileResponsiveness);
-} else {
-  initMobileResponsiveness();
-}
 
 // Keep WebSocket alive
 setInterval(() => { try { send('ping'); } catch {} }, 30000);

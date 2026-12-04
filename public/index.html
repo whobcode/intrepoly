@@ -1,618 +1,387 @@
-<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">
-<html xmlns="http://www.w3.org/1999/xhtml">
+<!DOCTYPE html>
+<html lang="en">
 <head>
-	<title>whoBmonopoly - Cloudflare Workers Edition</title>
-	<meta http-equiv="Content-type" content="text/html;charset=UTF-8" />
-	<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-	<link rel="stylesheet" type="text/css" href="styles.css" />
+	<meta charset="UTF-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+	<title>whoBmonopoly</title>
+	<link rel="stylesheet" href="game.css" />
 </head>
 
-<body class="theme-brg">
-    <!-- AI Toolbar -->
-    <div id="ai-toolbar" style="display:flex;gap:8px;align-items:center;padding:4px 8px;border-bottom:1px solid #d9b24a;position:fixed;top:20px;left:0;right:0;background:#151515;z-index:1000;font-family:Arial,sans-serif;color:#e6c36a;height:40px;box-sizing:border-box;font-size:11px;">
-        <a href="/lobby.html" id="lobbylink" title="Open lobby" style="color:#e6c36a;text-decoration:none;padding:4px 8px;border:1px solid #d9b24a;border-radius:4px;font-size:12px;">Lobby</a>
-        <button id="sharelink" title="Copy invite link" style="padding:4px 8px;font-size:12px;">Copy Invite</button>
-        <div style="display:flex;align-items:center;gap:6px;">
-            <select id="ollamaModelSelect" style="padding:4px 8px;font-size:12px;"></select>
-        </div>
-        <div style="display:flex;align-items:center;gap:6px;flex:1;">
-            <input id="aiPromptInput" type="text" placeholder="Ask AI for strategy advice..." style="flex:1;max-width:350px;padding:4px 8px;font-size:12px;" />
-            <button id="aiAskBtn" style="font-size:12px;padding:4px 10px;">Ask AI</button>
-        </div>
-        <div id="aiStatus" style="font-size:11px;color:#b08f3b;"></div>
-    </div>
+<body>
+	<noscript><p class="noscript">whoBmonopoly needs JavaScript to run.</p></noscript>
 
-    <!-- AI Response Popup -->
-    <div id="ai-response-popup" style="display:none;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:#151515;border:2px solid #d9b24a;border-radius:8px;padding:20px;max-width:600px;width:90%;z-index:2000;color:#e6c36a;">
-        <h3 style="margin-top:0;color:#e6c36a;">AI Response</h3>
-        <div id="ai-response-content" style="margin:16px 0;line-height:1.6;white-space:pre-wrap;"></div>
-        <button id="ai-response-close" style="padding:6px 16px;">Close</button>
-    </div>
-    <div id="ai-response-overlay" style="display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.7);z-index:1999;"></div>
+	<!-- Top bar: brand, invite, AI helper, account -->
+	<header id="topbar">
+		<a class="brand" href="/menu.html" title="Main menu">
+			<span class="brand-mark">wB</span>
+			<span class="brand-name">whoB<b>monopoly</b></span>
+		</a>
+		<nav class="topbar-links">
+			<a href="/lobby.html" id="lobbylink" class="chip" title="Open lobby">Lobby</a>
+			<button id="sharelink" class="chip" type="button" title="Copy invite link">Copy invite</button>
+		</nav>
+		<div id="ai-toolbar" class="ai-ask">
+			<select id="ollamaModelSelect" title="AI model"></select>
+			<input id="aiPromptInput" type="text" placeholder="Ask the AI for strategy…" />
+			<button id="aiAskBtn" type="button">Ask</button>
+			<span id="aiStatus"></span>
+		</div>
+		<div class="account">
+			<span id="authstatus">Signed out</span>
+			<button id="loginbtn" class="chip" type="button">Sign in</button>
+			<button id="logoutbtn" class="chip" type="button" style="display:none;">Sign out</button>
+		</div>
 
-    <!-- legacy popup/stats removed -->
+	</header>
 
-	<noscript>
-		<style>
-			#setup, #control, #board, #moneybar, #refresh, #noF5 { display: none !important; }
-			#noscript { margin: 15px 10px; font-family: Arial, sans-serif; }
-		</style>
-		<p id="noscript">Note: This page will not function without JavaScript.</p>
-	</noscript>
-
-	<div id="refresh">
-		Refresh this page to start a new game.
+	<div id="loginmodal" class="login-card" style="display:none;">
+		<h3>Sign in to whoBmonopoly</h3>
+		<div id="magic-link-section" class="login-block">
+			<div class="login-block-title">Magic link</div>
+			<div class="login-block-sub">No password needed. We email you a sign-in link.</div>
+			<input id="magic-email" type="email" placeholder="your@email.com" autocomplete="email" />
+			<button id="magic-link-btn" type="button" class="btn btn-primary">Send magic link</button>
+			<div id="magic-link-status" class="login-status"></div>
+		</div>
+		<details id="password-section">
+			<summary>Sign in with a password</summary>
+			<form id="emailform" onsubmit="return false;">
+				<label for="email">Email</label>
+				<input id="email" name="email" type="email" placeholder="you@example.com" autocomplete="email" />
+				<label for="username">Username (new accounts)</label>
+				<input id="username" name="username" type="text" maxlength="24" placeholder="username" autocomplete="username" />
+				<label for="password">Password</label>
+				<input id="password" name="password" type="password" placeholder="••••••••" autocomplete="current-password" />
+				<div class="login-row">
+					<button id="loginemailbtn" type="button" class="btn btn-primary">Sign in</button>
+					<button id="signupbtn" type="button" class="btn">Create account</button>
+				</div>
+			</form>
+		</details>
+		<details>
+			<summary>Admin quick login</summary>
+			<div class="login-row">
+				<input id="loginname" type="text" maxlength="24" placeholder="admin username" autocomplete="username" />
+				<button id="loginsubmit" type="button" class="btn">Go</button>
+			</div>
+		</details>
+		<button id="logincancel" type="button" class="btn btn-ghost login-close">Close</button>
 	</div>
 
-    <!-- legacy deed section removed -->
+	<!-- Pre-game setup -->
+	<section id="setup" class="setup-card">
+		<h1>Pull up a chair</h1>
+		<p class="muted">Pick a name and a token color. AI players fill any empty seats.</p>
 
-	<div id="boardwrap">
-	<table id="board">
-		<tr>
-			<td class="cell board-corner" id="cell20"></td>
-			<td class="cell board-top" id="cell21"></td>
-			<td class="cell board-top" id="cell22"></td>
-			<td class="cell board-top" id="cell23"></td>
-			<td class="cell board-top" id="cell24"></td>
-			<td class="cell board-top" id="cell25"></td>
-			<td class="cell board-top" id="cell26"></td>
-			<td class="cell board-top" id="cell27"></td>
-			<td class="cell board-top" id="cell28"></td>
-			<td class="cell board-top" id="cell29"></td>
-			<td class="cell board-corner" id="cell30"></td>
-		</tr><tr>
-			<td class="cell board-left" id="cell19"></td>
-			<td colspan="9" rowspan="9" class="board-center" id="board-center-cell"></td>
-			<td class="cell board-right" id="cell31"></td>
-		</tr><tr>
-			<td class="cell board-left" id="cell18"></td>
-			<td class="cell board-right" id="cell32"></td>
-		</tr><tr>
-			<td class="cell board-left" id="cell17"></td>
-			<td class="cell board-right" id="cell33"></td>
-		</tr><tr>
-			<td class="cell board-left" id="cell16"></td>
-			<td class="cell board-right" id="cell34"></td>
-		</tr><tr>
-			<td class="cell board-left" id="cell15"></td>
-			<td class="cell board-right" id="cell35"></td>
-		</tr><tr>
-			<td class="cell board-left" id="cell14"></td>
-			<td class="cell board-right" id="cell36"></td>
-		</tr><tr>
-			<td class="cell board-left" id="cell13"></td>
-			<td class="cell board-right" id="cell37"></td>
-		</tr><tr>
-			<td class="cell board-left" id="cell12"></td>
-			<td class="cell board-right" id="cell38"></td>
-		</tr><tr>
-			<td class="cell board-left" id="cell11"></td>
-			<td class="cell board-right" id="cell39"></td>
-		</tr><tr>
-			<td class="cell board-corner" id="cell10"></td>
-			<td class="cell board-bottom" id="cell9"></td>
-			<td class="cell board-bottom" id="cell8"></td>
-			<td class="cell board-bottom" id="cell7"></td>
-			<td class="cell board-bottom" id="cell6"></td>
-			<td class="cell board-bottom" id="cell5"></td>
-			<td class="cell board-bottom" id="cell4"></td>
-			<td class="cell board-bottom" id="cell3"></td>
-			<td class="cell board-bottom" id="cell2"></td>
-			<td class="cell board-bottom" id="cell1"></td>
-			<td class="cell board-corner" id="cell0"></td>
-		</tr>
-	</table>
-	</div>
+		<div id="game-room-display" class="room-chip">
+			<div class="room-label">Game room</div>
+			<div id="game-room-id">Loading…</div>
+			<button id="copy-room-link" type="button" class="btn btn-ghost">Copy invite link</button>
+		</div>
 
-	<div id="moneybarwrap">
-		<div id="moneybar">
-			<table>
-				<tr id="moneybarrow1" class="money-bar-row" style="display:none;">
-					<td class="moneybararrowcell"><img id="p1arrow" class="money-bar-arrow" src="https://raw.githubusercontent.com/whobcode/intrepimages/main/icons/arrow.png" alt="Turn indicator arrow for Player 1" title="Turn indicator arrow for Player 1"/></td>
-					<td id="p1moneybar" class="moneybarcell">
-						<div><span id="p1moneyname" >Player 1</span>:</div>
-						<div>$<span id="p1money">1500</span></div>
+		<div id="player1input" class="setup-row">
+			<label for="player1name">Name</label>
+			<input type="text" id="player1name" maxlength="16" value="Player 1" />
+		</div>
+		<div class="setup-row">
+			<label for="player1color">Token color</label>
+			<select id="player1color">
+				<option>Aqua</option>
+				<option>Black</option>
+				<option>Blue</option>
+				<option>Fuchsia</option>
+				<option>Gray</option>
+				<option>Green</option>
+				<option>Lime</option>
+				<option>Maroon</option>
+				<option>Navy</option>
+				<option>Olive</option>
+				<option>Orange</option>
+				<option>Purple</option>
+				<option>Red</option>
+				<option>Silver</option>
+				<option>Teal</option>
+				<option selected="selected">Yellow</option>
+			</select>
+		</div>
+		<div class="setup-row">
+			<label for="edition">Edition</label>
+			<select id="edition">
+				<option value="classic" selected>Classic</option>
+				<option value="nyc" disabled>New York City (coming soon)</option>
+			</select>
+		</div>
+		<input id="startbutton" type="button" class="btn btn-primary btn-big" value="Start game" />
+		<div id="noF5" class="muted small">Refreshing starts a new session if you're the only one here.</div>
+	</section>
+
+	<!-- In-game layout -->
+	<main id="game-shell">
+		<!-- Left: players and game info -->
+		<aside id="left-sidebar" class="side side-left">
+			<section class="panel">
+				<header class="panel-head"><h3>Players</h3><span id="presence" class="muted small"></span></header>
+				<div id="moneybar"></div>
+			</section>
+			<section id="gamestats" class="panel">
+				<header class="panel-head"><h3>Game</h3></header>
+				<div id="gamestats-content" class="stat-grid">
+					<div class="stat"><span class="stat-label">Turn</span><span id="stat-turn">-</span></div>
+					<div class="stat"><span class="stat-label">Phase</span><span id="stat-phase">-</span></div>
+					<div class="stat"><span class="stat-label">Playing</span><span id="stat-current-player">-</span></div>
+					<div class="stat"><span class="stat-label">Last roll</span><span id="stat-last-roll">-</span></div>
+				</div>
+			</section>
+		</aside>
+
+		<!-- Center: the board -->
+		<div id="boardwrap">
+			<table id="board">
+				<tr>
+					<td class="cell board-corner" id="cell20"></td>
+					<td class="cell board-top" id="cell21"></td>
+					<td class="cell board-top" id="cell22"></td>
+					<td class="cell board-top" id="cell23"></td>
+					<td class="cell board-top" id="cell24"></td>
+					<td class="cell board-top" id="cell25"></td>
+					<td class="cell board-top" id="cell26"></td>
+					<td class="cell board-top" id="cell27"></td>
+					<td class="cell board-top" id="cell28"></td>
+					<td class="cell board-top" id="cell29"></td>
+					<td class="cell board-corner" id="cell30"></td>
+				</tr><tr>
+					<td class="cell board-left" id="cell19"></td>
+					<td class="board-center" id="board-center-cell">
+						<div class="center-inner">
+							<div id="board-logo-slot"></div>
+							<div id="control">
+								<div id="quickstats" class="turn-banner">
+									<span class="turn-label">Now playing</span>
+									<span class="turn-who"><span id="turn-dot"></span><span id="pname">-</span></span>
+									<span id="pmoney">$0</span>
+								</div>
+								<div class="dice-row">
+									<div id="die0" class="die" title="Die"></div>
+									<div id="die1" class="die" title="Die"></div>
+								</div>
+								<div id="turn-hint"></div>
+								<div class="actions-primary">
+									<input type="button" id="nextbutton" class="btn btn-primary btn-big" value="Roll dice" />
+									<input type="button" id="payjailfine" class="btn btn-big" value="Pay $50 bail" style="display:none;" />
+									<input type="button" id="usejailcard" class="btn btn-big" value="Use jail card" style="display:none;" />
+									<input type="button" id="buy-btn" class="btn btn-primary btn-big" value="Buy" />
+									<input type="button" id="startauction" class="btn btn-big" value="Auction" />
+									<input type="button" id="endturn" class="btn btn-big" value="End turn" />
+								</div>
+								<div class="actions-secondary">
+									<input type="button" id="trade-btn" class="btn btn-ghost" value="Trade" />
+									<input type="button" id="build" class="btn btn-ghost" value="Build" />
+									<input type="button" id="mortgage" class="btn btn-ghost" value="Mortgage" />
+									<input type="button" id="unmortgage" class="btn btn-ghost" value="Unmortgage" />
+								</div>
+							</div>
+							<div id="banker-message" class="banker-message">Welcome to the table.</div>
+						</div>
 					</td>
-				</tr>
-				<tr id="moneybarrow2" class="money-bar-row" style="display:none;">
-					<td class="moneybararrowcell"><img id="p2arrow" class="money-bar-arrow" src="https://raw.githubusercontent.com/whobcode/intrepimages/main/icons/arrow.png" alt="Turn indicator arrow for Player 2" title="Turn indicator arrow for Player 2"/></td>
-					<td id="p2moneybar" class="moneybarcell">
-						<div><span id="p2moneyname" >Player 2</span>:</div>
-						<div>$<span id="p2money">1500</span></div>
-					</td>
-				</tr>
-				<tr id="moneybarrow3" class="money-bar-row" style="display:none;">
-					<td class="moneybararrowcell"><img id="p3arrow" class="money-bar-arrow" src="https://raw.githubusercontent.com/whobcode/intrepimages/main/icons/arrow.png" alt="Turn indicator arrow for Player 3" title="Turn indicator arrow for Player 3"/></td>
-					<td id="p3moneybar" class="moneybarcell">
-						<div><span id="p3moneyname" >Player 3</span>:</div>
-						<div>$<span id="p3money">1500</span></div>
-					</td>
-				</tr>
-				<tr id="moneybarrow4" class="money-bar-row" style="display:none;">
-					<td class="moneybararrowcell"><img id="p4arrow" class="money-bar-arrow" src="https://raw.githubusercontent.com/whobcode/intrepimages/main/icons/arrow.png" alt="Turn indicator arrow for Player 4" title="Turn indicator arrow for Player 4"/></td>
-					<td id="p4moneybar" class="moneybarcell">
-						<div><span id="p4moneyname" >Player 4</span>:</div>
-						<div>$<span id="p4money">1500</span></div>
-					</td>
-				</tr>
-				<tr id="moneybarrow5" class="money-bar-row" style="display:none;">
-					<td class="moneybararrowcell"><img id="p5arrow" class="money-bar-arrow" src="https://raw.githubusercontent.com/whobcode/intrepimages/main/icons/arrow.png" alt="Turn indicator arrow for Player 5" title="Turn indicator arrow for Player 5"/></td>
-					<td id="p5moneybar" class="moneybarcell">
-						<div><span id="p5moneyname" >Player 5</span>:</div>
-						<div>$<span id="p5money">1500</span></div>
-					</td>
-				</tr>
-				<tr id="moneybarrow6" class="money-bar-row" style="display:none;">
-					<td class="moneybararrowcell"><img id="p6arrow" class="money-bar-arrow" src="https://raw.githubusercontent.com/whobcode/intrepimages/main/icons/arrow.png" alt="Turn indicator arrow for Player 6" title="Turn indicator arrow for Player 6"/></td>
-					<td id="p6moneybar" class="moneybarcell">
-						<div><span id="p6moneyname" >Player 6</span>:</div>
-						<div>$<span id="p6money">1500</span></div>
-					</td>
-				</tr>
-				<tr id="moneybarrow7" class="money-bar-row" style="display:none;">
-					<td class="moneybararrowcell"><img id="p7arrow" class="money-bar-arrow" src="https://raw.githubusercontent.com/whobcode/intrepimages/main/icons/arrow.png" alt="Turn indicator arrow for Player 7" title="Turn indicator arrow for Player 7"/></td>
-					<td id="p7moneybar" class="moneybarcell">
-						<div><span id="p7moneyname" >Player 7</span>:</div>
-						<div>$<span id="p7money">1500</span></div>
-					</td>
-				</tr>
-				<tr id="moneybarrow8" class="money-bar-row" style="display:none;">
-					<td class="moneybararrowcell"><img id="p8arrow" class="money-bar-arrow" src="https://raw.githubusercontent.com/whobcode/intrepimages/main/icons/arrow.png" alt="Turn indicator arrow for Player 8" title="Turn indicator arrow for Player 8"/></td>
-					<td id="p8moneybar" class="moneybarcell">
-						<div><span id="p8moneyname" >Player 8</span>:</div>
-						<div>$<span id="p8money">1500</span></div>
-					</td>
-				</tr>
-				<tr id="moneybarrowbutton">
-					<td class="moneybararrowcell">&nbsp;</td>
-					<td style="border: none;">
-						<input type="button" id="viewlog" value="View Log" title="Show or hide the recent game events." />
-					</td>
+					<td class="cell board-right" id="cell31"></td>
+				</tr><tr>
+					<td class="cell board-left" id="cell18"></td>
+					<td class="cell board-right" id="cell32"></td>
+				</tr><tr>
+					<td class="cell board-left" id="cell17"></td>
+					<td class="cell board-right" id="cell33"></td>
+				</tr><tr>
+					<td class="cell board-left" id="cell16"></td>
+					<td class="cell board-right" id="cell34"></td>
+				</tr><tr>
+					<td class="cell board-left" id="cell15"></td>
+					<td class="cell board-right" id="cell35"></td>
+				</tr><tr>
+					<td class="cell board-left" id="cell14"></td>
+					<td class="cell board-right" id="cell36"></td>
+				</tr><tr>
+					<td class="cell board-left" id="cell13"></td>
+					<td class="cell board-right" id="cell37"></td>
+				</tr><tr>
+					<td class="cell board-left" id="cell12"></td>
+					<td class="cell board-right" id="cell38"></td>
+				</tr><tr>
+					<td class="cell board-left" id="cell11"></td>
+					<td class="cell board-right" id="cell39"></td>
+				</tr><tr>
+					<td class="cell board-corner" id="cell10"></td>
+					<td class="cell board-bottom" id="cell9"></td>
+					<td class="cell board-bottom" id="cell8"></td>
+					<td class="cell board-bottom" id="cell7"></td>
+					<td class="cell board-bottom" id="cell6"></td>
+					<td class="cell board-bottom" id="cell5"></td>
+					<td class="cell board-bottom" id="cell4"></td>
+					<td class="cell board-bottom" id="cell3"></td>
+					<td class="cell board-bottom" id="cell2"></td>
+					<td class="cell board-bottom" id="cell1"></td>
+					<td class="cell board-corner" id="cell0"></td>
 				</tr>
 			</table>
 		</div>
+
+		<!-- Right: log, chat, video -->
+		<aside id="right-sidebar" class="side side-right">
+			<section id="eventlog" class="panel panel-log" aria-live="polite" aria-label="Game events">
+				<header class="panel-head"><h3>Table log</h3></header>
+				<ul id="eventlog-list"></ul>
+			</section>
+
+			<section id="chat" class="panel panel-chat" data-collapsed="0">
+				<header id="chat-tab" class="panel-head">
+					<h3>Chat <span class="muted small">@ai to ask the AI</span></h3>
+					<span id="chat-badge" style="display:none;">0</span>
+				</header>
+				<div id="chat-body">
+					<div id="chat-list"></div>
+					<form id="chat-form">
+						<input id="chat-input" type="text" placeholder="Say something…" maxlength="500" autocomplete="off" />
+						<button type="submit" class="btn btn-primary">Send</button>
+					</form>
+				</div>
+			</section>
+
+			<section id="sidebar-video-section" class="panel">
+				<header class="panel-head">
+					<h3>Video</h3>
+					<button id="sidebar-join-video-btn" type="button" class="btn btn-ghost btn-small">Join</button>
+				</header>
+				<div id="sidebar-video-grid"></div>
+			</section>
+		</aside>
+	</main>
+
+	<!-- Floating video panel -->
+	<div id="video-panel" class="float-card" style="display:none;">
+		<div class="float-head">
+			<h3>Video chat</h3>
+			<button id="minimize-video-btn" type="button" class="btn btn-ghost btn-small" title="Minimize">–</button>
+		</div>
+		<div id="video-controls">
+			<button id="toggle-video-btn" class="btn-video" title="Join or leave video chat">Join video</button>
+			<button id="toggle-audio-btn" class="btn-video" disabled title="Mute/unmute microphone">Mute mic</button>
+			<button id="toggle-camera-btn" class="btn-video" disabled title="Turn camera on/off">Camera off</button>
+			<button id="share-screen-btn" class="btn-video" disabled title="Share your screen">Share screen</button>
+		</div>
+		<div id="video-grid"></div>
 	</div>
 
-	<div id="setup">
-		<div style="margin-bottom: 20px;">
-			Welcome to whoBmonopoly! Enter your name and choose a color to start.
-		</div>
-
-		<!-- Game Room ID Display -->
-		<div id="game-room-display" style="margin-bottom:20px; padding:12px; background:linear-gradient(135deg, #28a745, #20c997); border-radius:8px; text-align:center; color:white;">
-			<div style="font-size:11px; opacity:0.9; margin-bottom:4px;">GAME ROOM</div>
-			<div id="game-room-id" style="font-size:18px; font-weight:bold; font-family:monospace; letter-spacing:1px;">Loading...</div>
-			<div style="margin-top:8px; display:flex; gap:8px; justify-content:center;">
-				<button id="copy-room-link" style="padding:6px 12px; font-size:11px; background:rgba(255,255,255,0.2); color:white; border:1px solid rgba(255,255,255,0.3); border-radius:4px; cursor:pointer;">📋 Copy Invite Link</button>
-			</div>
-			<div style="font-size:10px; margin-top:8px; opacity:0.8;">Share this link with friends to play together!</div>
-		</div>
-
-		<div id="player1input" class="player-input">
-			Player 1: <input type="text" id="player1name" title="Player name" maxlength="16" value="Player 1" />
-			<select id="player1color" title="Player color">
-				<option style="color: aqua;">Aqua</option>
-				<option style="color: black;">Black</option>
-				<option style="color: blue;">Blue</option>
-				<option style="color: fuchsia;">Fuchsia</option>
-				<option style="color: gray;">Gray</option>
-				<option style="color: green;">Green</option>
-				<option style="color: lime;">Lime</option>
-				<option style="color: maroon;">Maroon</option>
-				<option style="color: navy;">Navy</option>
-				<option style="color: olive;">Olive</option>
-				<option style="color: orange;">Orange</option>
-				<option style="color: purple;">Purple</option>
-				<option style="color: red;">Red</option>
-				<option style="color: silver;">Silver</option>
-				<option style="color: teal;">Teal</option>
-				<option selected="selected" style="color: yellow;">Yellow</option>
-			</select>
-		</div>
-
-        <div style="margin: 12px 0px;">
-            <label for="edition" style="display:block; margin-bottom:6px;">Edition</label>
-            <select id="edition" title="Game edition">
-                <option value="classic" selected>Classic</option>
-                <option value="nyc" disabled>New York City (coming soon)</option>
-            </select>
-        </div>
-        <div style="margin: 12px 0px;">
-            <p style="font-size:12px; color:#666; margin:8px 0;">AI agents will automatically fill empty slots (up to 8 players total).</p>
-        </div>
-
-        <div style="margin: 20px 0px;">
-            <input id="startbutton" type="button" value="Start Game" title="Begin playing." />
-        </div>
-
-		<div id="noF5">Note: Refreshing this page will create a new game session if you're the only one here.</div>
+	<!-- AI answer -->
+	<div id="ai-response-overlay" class="overlay" style="display:none;"></div>
+	<div id="ai-response-popup" class="modal-card modal-fixed" style="display:none;">
+		<h3>AI says</h3>
+		<div id="ai-response-content"></div>
+		<div class="modal-actions"><button id="ai-response-close" type="button" class="btn">Close</button></div>
 	</div>
 
-	<div id="control" style="display:none;">
-		<div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:nowrap; width:100%;">
-			<div id="quickstats" style="display:flex; align-items:center; gap:4px; min-width:fit-content;">
-				<span id="pname">Player 1</span>: <span id="pmoney">$1500</span>
-				<div id="die0" title="Die" class="die die-no-img" style="display:inline-block;"></div>
-				<div id="die1" title="Die" class="die die-no-img" style="display:inline-block;"></div>
-			</div>
-			<div style="display:flex; align-items:center; gap:4px; flex-wrap:nowrap;">
-				<input type="button" id="buy-btn" title="Buy the property you landed on." value="Buy" style="padding:4px 8px; font-size:11px;"/>
-				<input type="button" id="trade-btn" title="Open trade panel." value="Trade" style="padding:4px 8px; font-size:11px;"/>
-				<input type="button" id="nextbutton" title="Roll the dice and move your token accordingly." value="Roll Dice" style="padding:4px 8px; font-size:11px;"/>
-				<input type="button" id="endturn" title="End your turn." value="End Turn" style="padding:4px 8px; font-size:11px;"/>
-				<input type="button" id="build" title="Build a house/hotel on a property you own." value="Build" style="padding:4px 8px; font-size:11px;"/>
-				<input type="button" id="mortgage" title="Mortgage a property you own for cash." value="Mortgage" style="padding:4px 8px; font-size:11px;"/>
-				<input type="button" id="unmortgage" title="Unmortgage a property you own." value="Unmortgage" style="padding:4px 8px; font-size:11px;"/>
-				<input type="button" id="startauction" title="Start an auction for the current unowned property." value="Auction" style="padding:4px 8px; font-size:11px;"/>
+	<!-- Game over -->
+	<div id="gameover" class="overlay" style="display:none;">
+		<div class="modal-card">
+			<h2 id="gameover-title">Game over</h2>
+			<p id="gameover-winner" class="winner-line"></p>
+			<div id="final-standings"></div>
+			<div class="modal-actions">
+				<a href="/lobby.html" class="btn">Back to lobby</a>
+				<button id="newgamebtn" type="button" class="btn btn-primary">New game</button>
 			</div>
 		</div>
 	</div>
 
-    <!-- legacy trade section removed -->
+	<!-- Property card -->
+	<div id="propertymodal" class="overlay" style="display:none;">
+		<div id="propertymodal-content" class="deed-card">
+			<div id="property-header" class="deed-head"><span id="property-name">Property</span></div>
+			<div class="deed-body">
+				<div id="property-type" class="deed-type"></div>
+				<div id="property-price-section" class="deed-price">
+					<div class="deed-price-num">$<span id="property-price">0</span></div>
+					<div class="deed-price-label">Price</div>
+				</div>
+				<div id="property-rent-section" class="deed-rent">
+					<div class="deed-section-title">Rent</div>
+					<div id="property-rent-list"></div>
+				</div>
+				<div id="property-house-cost" class="deed-line"></div>
+				<div id="property-mortgage" class="deed-line muted"></div>
+				<div id="property-current-status" class="deed-status">
+					<div class="deed-section-title">Right now</div>
+					<div id="property-owner"></div>
+					<div id="property-houses"></div>
+					<div id="property-current-rent"></div>
+					<div id="property-mortgaged" class="deed-warn"></div>
+				</div>
+				<div id="property-square-id" class="deed-id"></div>
+			</div>
+			<div class="modal-actions"><button id="propertymodal-close" type="button" class="btn">Close</button></div>
+		</div>
+	</div>
 
-    <!-- Left Sidebar with Event Log, Game Stats, and Video Chat -->
-    <div id="left-sidebar">
-        <!-- Event Log -->
-        <div id="eventlog" aria-live="polite" aria-label="Game events">
-            <h3>📜 Event Log</h3>
-            <ul id="eventlog-list"></ul>
-        </div>
-        <!-- Game Stats Panel -->
-        <div id="gamestats">
-            <h3>🎲 Game Info</h3>
-            <div id="gamestats-content">
-                <div class="stat-row"><span class="stat-label">Turn:</span> <span id="stat-turn">-</span></div>
-                <div class="stat-row"><span class="stat-label">Current Player:</span> <span id="stat-current-player">-</span></div>
-                <div class="stat-row"><span class="stat-label">Phase:</span> <span id="stat-phase">-</span></div>
-                <div class="stat-row"><span class="stat-label">Last Roll:</span> <span id="stat-last-roll">-</span></div>
-                <div class="banker-message" id="banker-message">Welcome to Monopoly! Roll the dice to begin.</div>
-            </div>
-        </div>
-        <!-- Video Chat Grid (under logs) -->
-        <div id="sidebar-video-section" style="margin-top:10px;">
-            <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
-                <h4 style="margin:0; font-size:12px; color:#666;">📹 Video Chat</h4>
-                <button id="sidebar-join-video-btn" style="font-size:10px; padding:2px 6px;">Join</button>
-            </div>
-            <div id="sidebar-video-grid" style="display:grid; grid-template-columns:repeat(2, 1fr); gap:4px; max-height:200px; overflow-y:auto;">
-                <!-- Video thumbnails appear here when active -->
-            </div>
-        </div>
-    </div>
-    <!-- Game Over overlay -->
-    <div id="gameover" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.6); z-index:2000;">
-      <div style="position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); background:#fff; padding:20px; border-radius:10px; min-width:280px; text-align:center;">
-        <h2 id="gameover-title">Game Over</h2>
-        <p id="gameover-winner"></p>
-        <div id="final-standings" style="text-align:left; margin: 10px auto; max-width: 360px;"></div>
-        <div style="margin-top:12px; display:flex; gap:8px; justify-content:center;">
-          <a href="/lobby.html" class="button-like" style="padding:8px 12px; background:#305BC9; color:#fff; border-radius:6px; text-decoration:none;">Back to Lobby</a>
-          <button id="newgamebtn" style="padding:8px 12px;">New Game</button>
-        </div>
-      </div>
-    </div>
+	<!-- Auction -->
+	<div id="auctionmodal" class="overlay" style="display:none;">
+		<div class="modal-card">
+			<div class="auction-head">
+				<h3>Auction</h3>
+				<span id="auctiontimer" class="auction-timer">--</span>
+			</div>
+			<div id="auctioninfo" class="auction-info"></div>
+			<div class="bid-row">
+				<span class="bid-prefix">$</span>
+				<input id="bidamount" type="number" min="0" step="10" value="0" />
+				<button id="placebid" type="button" class="btn btn-primary">Place bid</button>
+			</div>
+			<div class="modal-actions"><button id="auctionclose" type="button" class="btn btn-ghost">Close</button></div>
+		</div>
+	</div>
 
-    <!-- Property Info Modal -->
-    <div id="propertymodal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:1500;">
-      <div id="propertymodal-content" style="position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); background:#fff; padding:0; border-radius:10px; min-width:280px; max-width:320px; overflow:hidden; box-shadow:0 10px 40px rgba(0,0,0,0.3);">
-        <div id="property-header" style="padding:12px 16px; color:#fff; font-weight:bold; text-align:center;">
-          <span id="property-name">Property Name</span>
-        </div>
-        <div style="padding:16px;">
-          <div id="property-type" style="text-align:center; font-size:12px; color:#666; margin-bottom:12px;"></div>
+	<!-- Player count -->
+	<div id="player-count-modal" class="overlay" style="display:none;">
+		<div class="modal-card">
+			<h2>Start game</h2>
+			<p class="muted">How many seats at the table?</p>
+			<div class="count-row">
+				<button id="select-4-players" type="button" class="btn btn-primary btn-big">4 players</button>
+				<button id="select-8-players" type="button" class="btn btn-big">8 players</button>
+			</div>
+			<div class="modal-actions"><button id="cancel-start-game" type="button" class="btn btn-ghost">Cancel</button></div>
+		</div>
+	</div>
 
-          <div id="property-price-section" style="text-align:center; margin-bottom:12px;">
-            <div style="font-size:20px; font-weight:bold;">$<span id="property-price">0</span></div>
-            <div style="font-size:11px; color:#888;">Purchase Price</div>
-          </div>
+	<!-- Trade -->
+	<div id="trademodal" class="modal-card modal-fixed" style="display:none;">
+		<h3>Trade</h3>
+		<label for="tradetarget">With</label>
+		<select id="tradetarget"></select>
+		<div class="trade-grid">
+			<div>
+				<h4>You offer</h4>
+				<label for="offerMoney">Cash ($)</label>
+				<input id="offerMoney" type="number" min="0" step="10" value="0" />
+				<label for="offerProps">Properties</label>
+				<select id="offerProps" multiple size="6"></select>
+			</div>
+			<div>
+				<h4>You want</h4>
+				<label for="requestMoney">Cash ($)</label>
+				<input id="requestMoney" type="number" min="0" step="10" value="0" />
+				<label for="requestProps">Properties</label>
+				<select id="requestProps" multiple size="6"></select>
+			</div>
+		</div>
+		<div class="modal-actions">
+			<button id="proposetrade" type="button" class="btn btn-primary">Propose</button>
+			<button id="accepttrade" type="button" class="btn btn-primary" style="display:none;">Accept</button>
+			<button id="rejecttrade" type="button" class="btn" style="display:none;">Reject</button>
+			<button id="tradeclose" type="button" class="btn btn-ghost">Close</button>
+		</div>
+	</div>
 
-          <div id="property-rent-section" style="border:1px solid #ddd; border-radius:6px; padding:10px; margin-bottom:12px;">
-            <div style="font-weight:600; margin-bottom:8px; font-size:13px;">Rent Schedule</div>
-            <div id="property-rent-list" style="font-size:12px; line-height:1.8;"></div>
-          </div>
-
-          <div id="property-house-cost" style="text-align:center; margin-bottom:12px; font-size:12px;"></div>
-
-          <div id="property-mortgage" style="text-align:center; margin-bottom:12px; font-size:12px; color:#666;"></div>
-
-          <div id="property-current-status" style="border-top:1px solid #eee; padding-top:12px; margin-top:12px;">
-            <div style="font-weight:600; margin-bottom:8px; font-size:13px;">Current Status</div>
-            <div id="property-owner" style="font-size:12px; margin-bottom:4px;"></div>
-            <div id="property-houses" style="font-size:12px; margin-bottom:4px;"></div>
-            <div id="property-current-rent" style="font-size:12px; margin-bottom:4px;"></div>
-            <div id="property-mortgaged" style="font-size:12px; color:#c32222;"></div>
-          </div>
-
-          <div id="property-square-id" style="text-align:right; font-size:10px; color:#aaa; margin-top:8px;"></div>
-        </div>
-        <div style="padding:12px 16px; border-top:1px solid #eee; text-align:right;">
-          <button id="propertymodal-close" style="padding:8px 16px;">Close</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Auction modal -->
-    <div id="auctionmodal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:1500;">
-      <div style="position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); background:#fff; padding:16px; border-radius:10px; min-width:320px;">
-        <h3>Auction</h3>
-        <div id="auctioninfo"></div>
-        <div style="margin-top:8px; display:flex; gap:8px; align-items:center;">
-          <input id="bidamount" type="number" min="0" step="10" value="0"/>
-          <button id="placebid">Place Bid</button>
-          <span id="auctiontimer" style="margin-left:auto;">--</span>
-        </div>
-        <div style="margin-top:12px; text-align:right;">
-          <button id="auctionclose">Close</button>
-        </div>
-      </div>
-    </div>
-    <script type="module" src="js/main.js"></script>
-    <script type="module" src="js/chat.js"></script>
-    <script type="module" src="js/ollama-ai.js"></script>
-    <script type="module" src="js/board-logo.js"></script>
-    <!-- Top bar with auth -->
-    <div id="topbar" style="position:fixed; top:0; left:0; right:0; height:25px; display:flex; justify-content:flex-end; align-items:center; z-index:1001; padding:0 12px; box-sizing:border-box;">
-      <div style="display:flex; align-items:center; gap:8px;">
-        <span id="authstatus" style="font-size:11px;">Signed out</span>
-        <span id="presence" style="font-size:11px; color:#aaa;"></span>
-        <button id="loginbtn" style="font-size:11px; padding:3px 8px;">Sign in</button>
-        <button id="logoutbtn" style="display:none; font-size:11px; padding:3px 8px;">Sign out</button>
-      </div>
-      <div id="loginmodal" style="display:none; position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); background:#fff; padding:20px; border-radius:12px; box-shadow:0 10px 40px rgba(0,0,0,0.3); min-width:340px; max-width:90vw;">
-        <h3 style="margin-top:0; margin-bottom:16px; text-align:center; color:#333;">🎲 Sign in to whoBmonopoly</h3>
-
-        <!-- Magic Link Section (Primary) -->
-        <div id="magic-link-section" style="margin-bottom:16px; padding:16px; background:#f8f9fa; border-radius:8px; border:2px solid #28a745;">
-          <div style="text-align:center; margin-bottom:8px;">
-            <span style="font-size:24px;">✨</span>
-            <div style="font-weight:600; color:#333;">Magic Link (Recommended)</div>
-            <div style="font-size:12px; color:#666;">No password needed - sign in with email</div>
-          </div>
-          <input id="magic-email" type="email" placeholder="your@email.com" autocomplete="email" style="width:100%; padding:10px; border:1px solid #ddd; border-radius:6px; margin-bottom:8px; box-sizing:border-box;"/>
-          <button id="magic-link-btn" type="button" style="width:100%; padding:10px; background:#28a745; color:#fff; border:none; border-radius:6px; font-weight:bold; cursor:pointer;">Send Magic Link 🔐</button>
-          <div id="magic-link-status" style="margin-top:8px; text-align:center; font-size:12px; color:#666;"></div>
-        </div>
-
-        <!-- Divider -->
-        <div style="display:flex; align-items:center; gap:12px; margin:16px 0;">
-          <div style="flex:1; height:1px; background:#ddd;"></div>
-          <span style="color:#888; font-size:12px;">or use password</span>
-          <div style="flex:1; height:1px; background:#ddd;"></div>
-        </div>
-
-        <!-- Password Section (Collapsible) -->
-        <details id="password-section">
-          <summary style="cursor:pointer; color:#666; font-size:12px; margin-bottom:12px;">Sign in with password</summary>
-          <form id="emailform" onsubmit="return false;" style="margin-top:8px;">
-            <label for="email" style="font-size:12px; color:#666;">Email</label>
-            <input id="email" name="email" type="email" placeholder="you@example.com" autocomplete="email" style="width:100%; padding:8px; border:1px solid #ddd; border-radius:6px; margin-bottom:8px; box-sizing:border-box;"/>
-            <label for="username" style="font-size:12px; color:#666;">Username (for new accounts)</label>
-            <input id="username" name="username" type="text" maxlength="24" placeholder="username" autocomplete="username" style="width:100%; padding:8px; border:1px solid #ddd; border-radius:6px; margin-bottom:8px; box-sizing:border-box;"/>
-            <label for="password" style="font-size:12px; color:#666;">Password</label>
-            <input id="password" name="password" type="password" placeholder="••••••••" autocomplete="current-password" style="width:100%; padding:8px; border:1px solid #ddd; border-radius:6px; margin-bottom:12px; box-sizing:border-box;"/>
-            <div style="display:flex; gap:8px; flex-wrap:wrap;">
-              <button id="loginemailbtn" type="button" style="flex:1; padding:8px; background:#007bff; color:#fff; border:none; border-radius:6px; cursor:pointer;">Sign In</button>
-              <button id="signupbtn" type="button" style="flex:1; padding:8px; background:#6c757d; color:#fff; border:none; border-radius:6px; cursor:pointer;">Create Account</button>
-            </div>
-          </form>
-        </details>
-
-        <!-- Admin Quick Login (Hidden by default) -->
-        <details style="margin-top:12px;">
-          <summary style="cursor:pointer; color:#999; font-size:11px;">Admin quick login</summary>
-          <div style="margin-top:8px; padding:8px; background:#f0f0f0; border-radius:6px;">
-            <input id="loginname" type="text" maxlength="24" placeholder="admin username" autocomplete="username" style="width:100%; padding:6px; border:1px solid #ddd; border-radius:4px; margin-bottom:6px; box-sizing:border-box;"/>
-            <button id="loginsubmit" type="button" style="width:100%; padding:6px; background:#333; color:#fff; border:none; border-radius:4px; cursor:pointer; font-size:12px;">Quick Login</button>
-          </div>
-        </details>
-
-        <div style="margin-top:16px; text-align:center;">
-          <button id="logincancel" type="button" style="padding:8px 16px; background:transparent; border:1px solid #ddd; border-radius:6px; cursor:pointer; color:#666;">Close</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Player Count Selection Modal -->
-    <div id="player-count-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.7); z-index:2000;">
-      <div style="position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); background:#fff; padding:24px; border-radius:12px; box-shadow:0 10px 40px rgba(0,0,0,0.3); min-width:360px; text-align:center;">
-        <h2 style="margin-top:0; color:#333;">Start Game</h2>
-        <p style="color:#666; margin-bottom:24px;">How many players do you want in this game?</p>
-        <div style="display:flex; gap:16px; justify-content:center; margin-bottom:24px;">
-          <button id="select-4-players" style="flex:1; padding:20px; font-size:18px; font-weight:bold; background:#28a745; color:white; border:none; border-radius:8px; cursor:pointer;">
-            4 Players
-          </button>
-          <button id="select-8-players" style="flex:1; padding:20px; font-size:18px; font-weight:bold; background:#007bff; color:white; border:none; border-radius:8px; cursor:pointer;">
-            8 Players
-          </button>
-        </div>
-        <button id="cancel-start-game" style="padding:8px 16px; background:#6c757d; color:white; border:none; border-radius:4px; cursor:pointer;">Cancel</button>
-      </div>
-    </div>
-
-    <!-- Trade modal -->
-    <div id="trademodal" style="display:none; position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); background:#fff; padding:16px; border-radius:8px; box-shadow:0 10px 30px rgba(0,0,0,0.2); min-width:320px;">
-      <h3>Trade</h3>
-      <div>
-        <label for="tradetarget">With player</label>
-        <select id="tradetarget"></select>
-      </div>
-      <div style="margin-top:8px; display:grid; grid-template-columns: 1fr 1fr; gap: 8px;">
-        <div>
-          <h4 style="margin:4px 0;">You Offer</h4>
-          <label for="offerMoney">Money ($)</label>
-          <input id="offerMoney" type="number" min="0" step="10" value="0"/>
-          <label for="offerProps">Properties</label>
-          <select id="offerProps" multiple size="6"></select>
-        </div>
-        <div>
-          <h4 style="margin:4px 0;">You Request</h4>
-          <label for="requestMoney">Money ($)</label>
-          <input id="requestMoney" type="number" min="0" step="10" value="0"/>
-          <label for="requestProps">Properties</label>
-          <select id="requestProps" multiple size="6"></select>
-        </div>
-      </div>
-      <div style="margin-top:8px; display:flex; gap: 8px;">
-        <button id="proposetrade">Propose Trade</button>
-        <button id="accepttrade" style="display:none;">Accept</button>
-        <button id="rejecttrade" style="display:none;">Reject</button>
-      </div>
-      <div style="margin-top:12px; text-align:right;">
-        <button id="tradeclose">Close</button>
-      </div>
-    </div>
-
-    <!-- Floating Chat Panel (Ctrl+Shift+T to toggle) -->
-    <div id="chat" data-collapsed="0" style="position:fixed; right:12px; bottom:60px; width:320px; max-height:35vh; background:#fff; border:1px solid #e6e8f0; border-radius:10px; box-shadow:0 10px 30px rgba(0,0,0,0.15); overflow:hidden; z-index:999;">
-      <div id="chat-tab" style="cursor:pointer; display:flex; align-items:center; justify-content:space-between; padding:8px 10px; background:#f6f7fb; border-bottom:1px solid #e6e8f0;">
-        <div style="font-weight:600;">💬 Table Chat <span style="font-size:10px; color:#888;">(Ctrl+Shift+T)</span></div>
-        <div id="chat-badge" style="display:none; background:#e11d48; color:#fff; border-radius:10px; padding:1px 6px; font-size:12px;">0</div>
-      </div>
-      <div id="chat-body" style="display:flex; flex-direction:column; gap:6px; padding:8px; height: 220px; overflow:auto;" >
-        <div id="chat-list" style="flex:1; overflow:auto;"></div>
-        <form id="chat-form" style="display:flex; gap:6px; margin-top:6px;">
-          <input id="chat-input" type="text" placeholder="Type @ai to ask AI, or chat with players…" maxlength="500" style="flex:1; padding:6px 8px; border:1px solid #e6e8f0; border-radius:6px;"/>
-          <button type="submit">Send</button>
-        </form>
-      </div>
-    </div>
-
-    <!-- Video Chat Panel -->
-    <div id="video-panel" style="display:none; position:fixed; top:60px; right:12px; width:360px; background:#1a1a1a; border-radius:12px; box-shadow:0 10px 40px rgba(0,0,0,0.3); overflow:hidden; z-index:998;">
-      <div style="padding:12px; background:#2a2a2a; border-bottom:1px solid #3a3a3a;">
-        <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
-          <h3 style="margin:0; color:#fff; font-size:14px;">Video Chat</h3>
-          <button id="minimize-video-btn" style="background:transparent; border:none; color:#999; cursor:pointer; font-size:18px;" title="Minimize">_</button>
-        </div>
-        <div id="video-controls" style="display:flex; gap:6px; flex-wrap:wrap;">
-          <button id="toggle-video-btn" class="btn-video" title="Join or leave video chat">Join Video</button>
-          <button id="toggle-audio-btn" class="btn-video" disabled title="Mute/unmute microphone">Mute Mic</button>
-          <button id="toggle-camera-btn" class="btn-video" disabled title="Turn camera on/off">Camera Off</button>
-          <button id="share-screen-btn" class="btn-video" disabled title="Share your screen">Share Screen</button>
-        </div>
-      </div>
-      <div id="video-grid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(160px, 1fr)); gap:8px; padding:12px; max-height:400px; overflow-y:auto;">
-        <!-- Video elements will be dynamically added here -->
-      </div>
-    </div>
-
-    <style>
-      #chat[data-collapsed="1"] #chat-body { display:none; }
-      .chat-item { font-size: 13px; line-height: 1.35; }
-      .chat-time { color:#999; margin-right:4px; }
-      .chat-name { font-weight:600; margin-right:4px; }
-
-      /* Video Chat Styles */
-      .btn-video {
-        background: #4a5568;
-        color: #fff;
-        border: none;
-        padding: 6px 10px;
-        border-radius: 6px;
-        font-size: 11px;
-        cursor: pointer;
-        transition: all 0.2s;
-        white-space: nowrap;
-      }
-
-      .btn-video:hover:not(:disabled) {
-        background: #5a6578;
-        transform: translateY(-1px);
-      }
-
-      .btn-video:disabled {
-        opacity: 0.5;
-        cursor: not-allowed;
-      }
-
-      .btn-video.active {
-        background: #48bb78;
-      }
-
-      .btn-video.active:hover {
-        background: #38a169;
-      }
-
-      .btn-video.danger {
-        background: #f56565;
-      }
-
-      .btn-video.danger:hover {
-        background: #e53e3e;
-      }
-
-      .video-wrapper {
-        position: relative;
-        background: #000;
-        border-radius: 8px;
-        overflow: hidden;
-        aspect-ratio: 4/3;
-      }
-
-      .video-wrapper video {
-        width: 100%;
-        height: 100%;
-        object-fit: cover;
-        display: block;
-      }
-
-      .video-label {
-        position: absolute;
-        bottom: 6px;
-        left: 6px;
-        background: rgba(0, 0, 0, 0.7);
-        color: #fff;
-        padding: 3px 8px;
-        border-radius: 4px;
-        font-size: 11px;
-        font-weight: 500;
-      }
-
-      .video-wrapper.muted-video::after {
-        content: '📷';
-        position: absolute;
-        top: 6px;
-        right: 6px;
-        font-size: 16px;
-      }
-
-      .video-wrapper.muted-audio::before {
-        content: '🔇';
-        position: absolute;
-        top: 6px;
-        left: 6px;
-        font-size: 16px;
-      }
-
-      /* Mobile responsive video */
-      @media (max-width: 768px) {
-        #video-panel {
-          width: calc(100% - 24px);
-          right: 12px;
-          left: 12px;
-        }
-
-        #video-grid {
-          grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-          max-height: 300px;
-        }
-
-        .btn-video {
-          flex: 1 1 calc(50% - 3px);
-          min-width: 0;
-        }
-      }
-
-      @media (max-width: 480px) {
-        #video-panel {
-          top: 50px;
-        }
-
-        #video-grid {
-          grid-template-columns: 1fr;
-          max-height: 250px;
-        }
-      }
-    </style>
+	<script type="module" src="js/main.js"></script>
+	<script type="module" src="js/chat.js"></script>
+	<script type="module" src="js/ollama-ai.js"></script>
+	<script type="module" src="js/board-logo.js"></script>
 </body>
 </html>
