@@ -87,7 +87,8 @@ export function connect(gameId, { onWelcome, onState, onError, onClose, onOpen }
         } catch {}
       } else if (message.type === 'CHAT_MESSAGE') {
         appendChatMessage(message.payload);
-      } else if (message.type === 'PEER_JOINED' || message.type === 'PEER_LEFT' ||
+      } else if (message.type === 'SFU_TRACKS_PUBLISHED' || message.type === 'SFU_SESSION_CLOSED' ||
+                 message.type === 'PEER_JOINED' || message.type === 'PEER_LEFT' ||
                  message.type === 'EXISTING_VIDEO_PEERS' ||
                  message.type === 'WEBRTC_OFFER' || message.type === 'WEBRTC_ANSWER' ||
                  message.type === 'WEBRTC_ICE') {
@@ -125,13 +126,28 @@ export function sendChat(text) {
   ws.send(JSON.stringify({ action: 'chat', payload: { text: t } }));
 }
 
-export function join(name, color, edition = 'classic') {
-  const lowered = (name || '').toString().trim().toLowerCase();
-  const user = window.__user || (lowered === 'whobcode13' ? 'whobcode13' : undefined);
+/**
+ * A random id kept in this browser so a guest gets their own seat back after a refresh.
+ * Signed-in players are recognised by their session cookie instead.
+ */
+function getClientId() {
+  try {
+    let id = localStorage.getItem('whob_client_id');
+    if (!id || !/^[A-Za-z0-9_-]{16,64}$/.test(id)) {
+      const bytes = crypto.getRandomValues(new Uint8Array(18));
+      id = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+      localStorage.setItem('whob_client_id', id);
+    }
+    return id;
+  } catch {
+    return undefined;
+  }
+}
 
+export function join(name, color, edition = 'classic') {
   // Include player count and host status from session
   const playerCount = window.__playerCount || null;
   const isHost = window.__isHost || false;
 
-  send('join', { name, color, edition, user, playerCount, isHost });
+  send('join', { name, color, edition, clientId: getClientId(), playerCount, isHost });
 }

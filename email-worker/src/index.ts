@@ -34,7 +34,46 @@ interface SendEmail {
 // EMAIL TEMPLATES
 // ============================================
 
+/** Escapes text for safe use inside email HTML. */
+function esc(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/** Sent once an account's email address has been verified. */
+function createWelcomeAboardEmail(rawUsername: string): { html: string; text: string } {
+  const username = esc(rawUsername);
+  const html = `
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f5f5f5; margin: 0; padding: 20px;">
+  <div style="max-width: 600px; margin: 0 auto; background: #fff; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 20px rgba(0,0,0,0.1);">
+    <div style="background: linear-gradient(135deg, #c32222, #8a1818); padding: 30px; text-align: center;">
+      <h1 style="color: #fff; margin: 0; font-size: 28px;">🎲 whoBmonopoly</h1>
+      <p style="color: rgba(255,255,255,0.8); margin: 10px 0 0;">You're all set</p>
+    </div>
+    <div style="padding: 30px;">
+      <h2 style="color: #333; margin-top: 0;">Welcome aboard, ${username}!</h2>
+      <p style="color: #555; line-height: 1.6;">Your email is verified and your account is ready. Start a game, invite friends with the room link, and the empty seats fill with AI players.</p>
+      <div style="text-align: center; margin: 30px 0;">
+        <a href="https://intrepoly.hwmnbn.me/" style="display: inline-block; background: #c32222; color: #fff; text-decoration: none; padding: 14px 28px; border-radius: 8px; font-weight: bold; font-size: 16px;">Start Playing</a>
+      </div>
+    </div>
+  </div>
+</body>
+</html>`;
+  const text = `Welcome aboard, ${rawUsername}!\n\nYour email is verified and your whoBmonopoly account is ready.\nPlay: https://intrepoly.hwmnbn.me/`;
+  return { html, text };
+}
+
 function createWelcomeEmail(username: string, verifyUrl: string): { html: string; text: string } {
+  username = esc(username);
+  verifyUrl = esc(verifyUrl);
   const html = `
 <!DOCTYPE html>
 <html>
@@ -95,6 +134,9 @@ If you didn't sign up, you can ignore this email.
 }
 
 function createLoginSuccessEmail(username: string, ip: string, userAgent: string): { html: string; text: string } {
+  username = esc(username);
+  ip = esc(ip);
+  userAgent = esc(userAgent);
   const loginTime = new Date().toUTCString();
 
   const html = `
@@ -159,6 +201,8 @@ If this wasn't you, please contact support@hwmnbn.me immediately.
 }
 
 function createMagicLinkEmail(username: string, magicLinkUrl: string): { html: string; text: string } {
+  username = esc(username);
+  magicLinkUrl = esc(magicLinkUrl);
   const html = `
 <!DOCTYPE html>
 <html>
@@ -418,6 +462,19 @@ export default {
         const verifyUrl = `https://intrepoly.hwmnbn.me/auth/verify?token=${body.token}`;
         const { html, text } = createWelcomeEmail(body.username, verifyUrl);
         const emailMsg = createEmailMessage('noreply@hwmnbn.me', body.email, 'Verify your whoBmonopoly account', html, text);
+        await env.EMAIL.send(emailMsg);
+        return new Response(JSON.stringify({ ok: true }), { headers: { 'Content-Type': 'application/json' } });
+      } catch (e: any) {
+        return new Response(JSON.stringify({ error: e.message }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+      }
+    }
+
+    // Send welcome email (after verification)
+    if (url.pathname === '/api/send-welcome' && request.method === 'POST') {
+      try {
+        const body = await request.json() as { email: string; username: string };
+        const { html, text } = createWelcomeAboardEmail(body.username);
+        const emailMsg = createEmailMessage('noreply@hwmnbn.me', body.email, 'Welcome to whoBmonopoly!', html, text);
         await env.EMAIL.send(emailMsg);
         return new Response(JSON.stringify({ ok: true }), { headers: { 'Content-Type': 'application/json' } });
       } catch (e: any) {

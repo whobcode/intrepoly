@@ -16,8 +16,14 @@ export interface Player {
   chanceJailCard: boolean;
   isHuman: boolean;
   bankrupt: boolean;
+  /** Signed-in account that owns this seat (from the session cookie, never from the client). */
   user?: string;
+  /** Legacy field; emails are no longer stored in game state. */
   email?: string;
+  /** Per-browser id that lets a guest reclaim their seat after a refresh. Never broadcast. */
+  clientId?: string;
+  /** Hot-seat player controlled from the host's device. */
+  isLocal?: boolean;
   modelId?: string;
   personality?: string;
 }
@@ -110,7 +116,10 @@ export type CardAction =
   | 'pay-all'
   | 'advance'
   | 'go-to-jail'
-  | 'get-out-of-jail-free';
+  | 'get-out-of-jail-free'
+  | 'advance-to-nearest'
+  | 'move-back'
+  | 'street-repairs';
 
 export interface Square {
   id: number;
@@ -131,6 +140,11 @@ export interface Card {
   text: string;
   action: CardAction;
   value: number;
+  /** For 'advance-to-nearest': which kind of square to move to. */
+  target?: 'utility' | 'railroad';
+  /** For 'street-repairs': cost per house and per hotel. */
+  perHouse?: number;
+  perHotel?: number;
 }
 
 /**
@@ -460,13 +474,15 @@ export const chanceCards: Omit<Card, 'id' | 'deck'>[] = [
   },
   {
     text: 'Advance token to nearest Utility. If unowned, you may buy it from the Bank. If owned, throw dice and pay owner a total ten times the amount thrown.',
-    action: 'collect',
-    value: 0, // Special handling needed
+    action: 'advance-to-nearest',
+    value: 0,
+    target: 'utility',
   },
   {
     text: 'Advance token to the nearest Railroad and pay owner twice the rental to which he/she is otherwise entitled. If Railroad is unowned, you may buy it from the Bank.',
-    action: 'collect',
-    value: 0, // Special handling needed
+    action: 'advance-to-nearest',
+    value: 0,
+    target: 'railroad',
   },
   {
     text: 'Bank pays you dividend of $50.',
@@ -480,8 +496,8 @@ export const chanceCards: Omit<Card, 'id' | 'deck'>[] = [
   },
   {
     text: 'Go Back 3 Spaces.',
-    action: 'collect',
-    value: -3, // Special handling needed
+    action: 'move-back',
+    value: 3,
   },
   {
     text: 'Go to Jail. Go directly to Jail. Do not pass GO, do not collect $200.',
@@ -490,8 +506,10 @@ export const chanceCards: Omit<Card, 'id' | 'deck'>[] = [
   },
   {
     text: 'Make general repairs on all your property. For each house pay $25. For each hotel $100.',
-    action: 'collect',
-    value: 0, // Special handling needed
+    action: 'street-repairs',
+    value: 0,
+    perHouse: 25,
+    perHotel: 100,
   },
   {
     text: 'Pay poor tax of $15.',
@@ -601,8 +619,10 @@ export const communityChestCards: Omit<Card, 'id' | 'deck'>[] = [
   },
   {
     text: 'You are assessed for street repairs. $40 per house. $115 per hotel.',
-    action: 'collect',
-    value: 0, // Special handling needed
+    action: 'street-repairs',
+    value: 0,
+    perHouse: 40,
+    perHotel: 115,
   },
   {
     text: 'You have won second prize in a beauty contest. Collect $10.',

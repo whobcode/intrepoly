@@ -16,14 +16,16 @@ export async function logout() {
 
 export async function signup(email, username, password) {
   const res = await fetch('/auth/signup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, username, password }) });
-  if (!res.ok) throw new Error('signup failed');
-  return res.json();
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Sign up failed.');
+  return data;
 }
 
 export async function loginEmail(email, password) {
   const res = await fetch('/auth/login-email', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }) });
-  if (!res.ok) throw new Error('login failed');
-  return res.json();
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(res.status === 401 ? 'Wrong email/username or password.' : (data.error || 'Sign in failed.'));
+  return data;
 }
 
 export async function requestMagicLink(email) {

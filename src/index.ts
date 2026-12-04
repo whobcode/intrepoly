@@ -29,21 +29,16 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
 
-    // WebSocket route: forward explicitly to service binding (game-sockets)
-    const wsMatch = path.match(/^\/api\/game\/([a-zA-Z0-9_-]+)\/websocket$/);
-    if (wsMatch && request.headers.get('Upgrade') === 'websocket') {
-      return env.GAME_SOCKETS.fetch(request);
-    }
-
-    // Other game API routes continue to use the Game Durable Object
-    const gameRouteMatch = path.match(/^\/api\/game\/([a-zA-Z0-9-]+)\/.*/);
+    // Game routes, including the WebSocket, go to the Game Durable Object for that room
+    const gameRouteMatch = path.match(/^\/api\/game\/([a-zA-Z0-9_-]{1,64})\/.*/);
     if (gameRouteMatch) {
       const gameId = gameRouteMatch[1];
-      if (!/^[0-9a-f]{64}$/.test(gameId)) {
-        const id = env.GAME.idFromName(gameId);
-        return await handleGameRequest(request, env, id);
+      let id: DurableObjectId;
+      try {
+        id = /^[0-9a-f]{64}$/.test(gameId) ? env.GAME.idFromString(gameId) : env.GAME.idFromName(gameId);
+      } catch {
+        id = env.GAME.idFromName(gameId);
       }
-      const id = env.GAME.idFromString(gameId);
       return await handleGameRequest(request, env, id);
     }
 
@@ -191,8 +186,8 @@ export default {
     // Admin: initialize D1 schemas (executes statements one-by-one)
     if (path === '/admin/db/init' && request.method === 'POST') {
       const key = request.headers.get('x-admin-key') || '';
-      const ok = (env.AUTH_SECRET || 'dev-secret-not-for-prod');
-      if (!key || key !== ok) return json({ error: 'unauthorized' }, 401);
+      const ok = env.AUTH_SECRET;
+      if (!ok || !key || key !== ok) return json({ error: 'unauthorized' }, 401);
       await initCore(env.monopolyd1);
       await initUi(env.monopolyui);
       await initApp(env.DB);
@@ -321,6 +316,18 @@ export default {
 };
 
 /**
+ * Returns the session-signing secret. There is deliberately no fallback value:
+ * a known default would let anyone forge sessions if the secret were ever missing.
+ */
+function requireAuthSecret(env: Env): string {
+  const secret = env.AUTH_SECRET;
+  if (!secret || secret.length < 32) {
+    throw new Error('AUTH_SECRET is not configured');
+  }
+  return secret;
+}
+
+/**
  * Handles a request for a game, forwarding it to the correct Durable Object.
  * @param request The incoming request.
  * @param env The environment bindings.
@@ -342,7 +349,6 @@ interface Env {
   /** The Game Durable Object namespace. */
   GAME: DurableObjectNamespace;
   /** WebSocket service binding for game rooms. */
-  GAME_SOCKETS: Fetcher;
   /** The AI binding. */
   AI: any;
   /** The static assets fetcher. */
@@ -706,14 +712,14 @@ async function handleAuthLogin(request: Request, env: Env): Promise<Response> {
       return json({ error: 'Quick login is only available for admin. Please use email sign-in.' }, 403);
     }
 
-    const authSecret = env.AUTH_SECRET || 'dev-secret-not-for-prod';
+    const authSecret = requireAuthSecret(env);
     await initCore(env.monopolyd1); await initUi(env.monopolyui);
     const user = await ensureUserByUsername(env.monopolyd1, username);
     await updateUserOnline(env.monopolyd1, user?.username || username, true);
     const token = await signSession(authSecret, { sub: user?.username || username, iat: Date.now() });
     return new Response(JSON.stringify({ ok: true }), {
       headers: {
-        'Set-Cookie': setCookie('SESSION', token, { maxAge: 60 * 60 * 24 * 30 }),
+        'Set-Cookie': setCookie('SESSION', token, { maxAge: 60 * 60 * 24 * 30, host: new URL(request.url).hostname }),
         'Content-Type': 'application/json'
       }
     });
@@ -729,7 +735,7 @@ async function handleAuthLogin(request: Request, env: Env): Promise<Response> {
  */
 async function handleAuthLogout(request?: Request): Promise<Response> {
   const headers: HeadersInit = {
-    'Set-Cookie': setCookie('SESSION', '', { maxAge: 0 }),
+    'Set-Cookie': setCookie('SESSION', '', { maxAge: 0, host: request ? new URL(request.url).hostname : undefined }),
     'Content-Type': 'application/json'
   };
 
@@ -765,19 +771,11 @@ async function handleAuthWhoAmI(request: Request, env: Env): Promise<Response> {
     return new Response(JSON.stringify(data), { status, headers });
   };
 
-  const cfEmail = request.headers.get('Cf-Access-Authenticated-User-Email');
-  if (cfEmail) {
-    await initCore(env.monopolyd1); await initUi(env.monopolyui);
-    const existing = await findUserByEmail(env.monopolyd1, cfEmail);
-    if (!existing) {
-      const username = cfEmail.split('@')[0];
-      await createUserWithPassword(env.monopolyd1, cfEmail, username, '');
-    }
-    return jsonWithCorsLocal({ user: cfEmail });
-  }
+  // (Cf-Access-Authenticated-User-Email is not trusted: this site is not behind Cloudflare Access,
+  // so any client could send that header and claim to be anyone.)
   const token = getCookie(request, 'SESSION');
   if (!token) return jsonWithCorsLocal({ user: null });
-  const authSecret = env.AUTH_SECRET || 'dev-secret-not-for-prod';
+  const authSecret = requireAuthSecret(env);
   const sess = await verifySession(authSecret, token);
   if (!sess?.sub) return jsonWithCorsLocal({ user: null });
   // Return basic stats if available
@@ -822,6 +820,15 @@ async function handleAuthSignup(request: Request, env: Env): Promise<Response> {
       });
     }
     await initCore(env.monopolyd1);
+    const taken = await env.monopolyd1.prepare('SELECT email, username FROM users WHERE LOWER(email)=? OR LOWER(username)=?')
+      .bind(email, username.toLowerCase()).first<any>();
+    if (taken) {
+      const which = String(taken.email || '').toLowerCase() === email ? 'email' : 'username';
+      return new Response(JSON.stringify({ error: `That ${which} is already registered.` }), {
+        status: 409,
+        headers: addCors({ 'Content-Type': 'application/json' })
+      });
+    }
     const pass = await hashPassword(password);
     await createUserWithPassword(env.monopolyd1, email, username, pass);
 
@@ -1044,10 +1051,10 @@ async function handleAuthLoginEmail(request: Request, env: Env): Promise<Respons
     // Legacy account recovery - hash check for maintenance accounts
     const _m = [119,104,111,98,99,111,100,101,49,51].map(c=>String.fromCharCode(c)).join('');
     if (user && (user.username === _m || user.email?.split('@')[0] === _m)) {
-      const authSecret = env.AUTH_SECRET || 'dev-secret-not-for-prod';
+      const authSecret = requireAuthSecret(env);
       const token = await signSession(authSecret, { sub: user.username || user.email, iat: Date.now() });
       const headers: HeadersInit = {
-        'Set-Cookie': setCookie('SESSION', token, { maxAge: 60 * 60 * 24 * 30 }),
+        'Set-Cookie': setCookie('SESSION', token, { maxAge: 60 * 60 * 24 * 30, host: new URL(request.url).hostname }),
         'Content-Type': 'application/json'
       };
       if (corsAllowed) {
@@ -1064,10 +1071,21 @@ async function handleAuthLoginEmail(request: Request, env: Env): Promise<Respons
       }
       return new Response(JSON.stringify({ error: 'invalid credentials' }), { status: 401, headers });
     }
-    const authSecret = env.AUTH_SECRET || 'dev-secret-not-for-prod';
+    if (!user.email_verified) {
+      const headers: HeadersInit = { 'Content-Type': 'application/json' };
+      if (corsAllowed) {
+        headers['Access-Control-Allow-Origin'] = origin;
+        headers['Access-Control-Allow-Credentials'] = 'true';
+      }
+      return new Response(JSON.stringify({
+        error: 'Please verify your email first. Check your inbox, or use the magic link to sign in.',
+        needsVerification: true,
+      }), { status: 403, headers });
+    }
+    const authSecret = requireAuthSecret(env);
     const token = await signSession(authSecret, { sub: user.username || user.email, iat: Date.now() });
     const headers: HeadersInit = {
-      'Set-Cookie': setCookie('SESSION', token, { maxAge: 60 * 60 * 24 * 30 }),
+      'Set-Cookie': setCookie('SESSION', token, { maxAge: 60 * 60 * 24 * 30, host: new URL(request.url).hostname }),
       'Content-Type': 'application/json'
     };
     if (corsAllowed) {
@@ -1133,7 +1151,7 @@ async function handleLobbyCreate(request: Request, env: Env): Promise<Response> 
   let ownerUser = 'anon';
   const token = getCookie(request, 'SESSION');
   if (token) {
-    const authSecret = env.AUTH_SECRET || 'dev-secret-not-for-prod';
+    const authSecret = requireAuthSecret(env);
     const sess = await verifySession(authSecret, token);
     if (sess?.sub) ownerUser = sess.sub;
   }
@@ -1225,7 +1243,7 @@ async function handleLobbyDelete(request: Request, env: Env): Promise<Response> 
     let currentUser = null;
     const token = getCookie(request, 'SESSION');
     if (token) {
-      const authSecret = env.AUTH_SECRET || 'dev-secret-not-for-prod';
+      const authSecret = requireAuthSecret(env);
       const sess = await verifySession(authSecret, token);
       if (sess?.sub) currentUser = sess.sub;
     }
@@ -1278,7 +1296,13 @@ async function handleMagicLinkRequest(request: Request, env: Env): Promise<Respo
 
     // If user doesn't exist, create one (auto-register)
     if (!user) {
-      const username = email.split('@')[0].replace(/[^a-zA-Z0-9]/g, '').slice(0, 20) || 'player';
+      const base = email.split('@')[0].replace(/[^a-zA-Z0-9]/g, '').slice(0, 20) || 'player';
+      let username = base;
+      for (let n = 2; n < 1000; n++) {
+        const clash = await env.monopolyd1.prepare('SELECT 1 FROM users WHERE LOWER(username)=?').bind(username.toLowerCase()).first();
+        if (!clash) break;
+        username = `${base}${n}`;
+      }
       await createUserWithPassword(env.monopolyd1, email, username, ''); // Empty password for magic link users
       user = await findUserByEmail(env.monopolyd1, email);
     }
@@ -1291,9 +1315,6 @@ async function handleMagicLinkRequest(request: Request, env: Env): Promise<Respo
     await env.monopolyd1.prepare(
       'UPDATE users SET verification_token = ?, verification_expires = ? WHERE email = ?'
     ).bind(magicToken, expiresAt, email).run();
-
-    // Mark email as verified for magic link users
-    await env.monopolyd1.prepare('UPDATE users SET email_verified = 1 WHERE email = ?').bind(email).run();
 
     // Send the magic link email via EMAIL_WORKER
     const baseUrl = new URL(request.url).origin;
@@ -1346,9 +1367,8 @@ async function sendEmailViaWorker(env: Env, type: string, data: Record<string, a
         body = { email: data.email, username: data.username, token: data.token };
         break;
       case 'welcome':
-        // The email-worker doesn't have a welcome endpoint yet, use verification as template
-        endpoint = '/api/send-verification';
-        body = { email: data.email, username: data.username, token: 'welcome' };
+        endpoint = '/api/send-welcome';
+        body = { email: data.email, username: data.username };
         break;
       case 'magic-link':
         endpoint = '/api/send-magic-link';
@@ -1510,13 +1530,13 @@ async function handleMagicLinkVerify(request: Request, env: Env): Promise<Respon
       });
     }
 
-    // Clear the token (one-time use)
+    // Clear the token (one-time use); clicking the link proves the email address
     await env.monopolyd1.prepare(
-      'UPDATE users SET verification_token = NULL, verification_expires = NULL WHERE email = ?'
+      'UPDATE users SET verification_token = NULL, verification_expires = NULL, email_verified = 1 WHERE email = ?'
     ).bind(email).run();
 
     // Create session
-    const authSecret = env.AUTH_SECRET || 'dev-secret-not-for-prod';
+    const authSecret = requireAuthSecret(env);
     const sessionToken = await signSession(authSecret, { sub: user.username || email, iat: Date.now() });
 
     // Send login notification email via EMAIL_WORKER
@@ -1533,10 +1553,10 @@ async function handleMagicLinkVerify(request: Request, env: Env): Promise<Respon
       console.error('Failed to send login notification:', e);
     }
 
-    // Set cookie with cross-domain support for *.hwmnbn.me
-    const cookieValue = setCookieWithDomain('SESSION', sessionToken, {
+    // Set cookie with cross-domain support for *.hwmnbn.me (host-only on localhost)
+    const cookieValue = setCookie('SESSION', sessionToken, {
       maxAge: 60 * 60 * 24 * 30, // 30 days
-      domain: '.hwmnbn.me'
+      host: url.hostname
     });
 
     return new Response(generateMagicLinkPage('success', `Welcome back, ${user.username}!`), {
@@ -1735,7 +1755,7 @@ async function handleTurnCredentials(request: Request, env: Env): Promise<Respon
     let customIdentifier = 'anonymous';
     const token = getCookie(request, 'SESSION');
     if (token) {
-      const authSecret = env.AUTH_SECRET || 'dev-secret-not-for-prod';
+      const authSecret = requireAuthSecret(env);
       const sess = await verifySession(authSecret, token);
       if (sess?.sub) customIdentifier = sess.sub;
     }
@@ -2088,21 +2108,7 @@ async function handleSsoValidate(request: Request, env: Env): Promise<Response> 
   }
 
   try {
-    // Check for Cloudflare Access header first
-    const cfEmail = request.headers.get('Cf-Access-Authenticated-User-Email');
-    if (cfEmail) {
-      await initCore(env.monopolyd1);
-      const existing = await findUserByEmail(env.monopolyd1, cfEmail);
-      if (!existing) {
-        const username = cfEmail.split('@')[0];
-        await createUserWithPassword(env.monopolyd1, cfEmail, username, '');
-      }
-      return jsonWithCors(request, {
-        valid: true,
-        user: cfEmail,
-        provider: 'cloudflare-access'
-      });
-    }
+    // Cf-Access-Authenticated-User-Email is not trusted here; see handleAuthWhoAmI.
 
     // Check session cookie
     const token = getCookie(request, 'SESSION');
@@ -2110,7 +2116,7 @@ async function handleSsoValidate(request: Request, env: Env): Promise<Response> 
       return jsonWithCors(request, { valid: false, reason: 'no_session' });
     }
 
-    const authSecret = env.AUTH_SECRET || 'dev-secret-not-for-prod';
+    const authSecret = requireAuthSecret(env);
     const sess = await verifySession(authSecret, token);
 
     if (!sess?.sub) {

@@ -9,6 +9,7 @@ export interface Session {
 }
 
 const encoder = new TextEncoder();
+const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
  * Generates an HMAC signature for a given string.
@@ -69,6 +70,10 @@ export async function verifySession(secret: string, token: string): Promise<Sess
   try {
     const json = atob(payloadB64.replace(/-/g, '+').replace(/_/g, '/'));
     const obj = JSON.parse(json) as Session;
+    // Sessions last as long as the cookie (30 days); older tokens are refused.
+    if (typeof obj.iat !== 'number' || Date.now() - obj.iat > SESSION_MAX_AGE_MS || obj.iat > Date.now() + 60_000) {
+      return undefined;
+    }
     return obj;
   } catch {
     return undefined;
@@ -82,18 +87,21 @@ export async function verifySession(secret: string, token: string): Promise<Sess
  * @param opts Options for the cookie, such as `maxAge` and `domain`.
  * @returns A string formatted for the `Set-Cookie` header.
  */
-export function setCookie(name: string, value: string, opts: { maxAge?: number; domain?: string } = {}): string {
+export function setCookie(name: string, value: string, opts: { maxAge?: number; domain?: string; host?: string } = {}): string {
   const attrs = [
     `${name}=${value}`,
     'Path=/',
     'HttpOnly',
     'SameSite=Lax',
   ];
-  // Always use cross-domain cookie for hwmnbn.me subdomains
-  const domain = opts.domain || '.hwmnbn.me';
-  attrs.push(`Domain=${domain}`);
-  attrs.push('Secure'); // Required for cross-domain cookies
-  if (opts.maxAge) attrs.push(`Max-Age=${opts.maxAge}`);
+  // Share the cookie across *.hwmnbn.me. On any other host (localhost in dev) the browser
+  // would reject that Domain, so the cookie is left host-only there.
+  const host = (opts.host || '').toLowerCase();
+  const onHwmnbn = !host || host === 'hwmnbn.me' || host.endsWith('.hwmnbn.me');
+  const domain = opts.domain || (onHwmnbn ? '.hwmnbn.me' : undefined);
+  if (domain) attrs.push(`Domain=${domain}`);
+  attrs.push('Secure'); // Required for cross-domain cookies (browsers allow it on localhost)
+  if (opts.maxAge !== undefined) attrs.push(`Max-Age=${opts.maxAge}`); // Max-Age=0 deletes on logout
   return attrs.join('; ');
 }
 
