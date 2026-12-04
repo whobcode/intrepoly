@@ -523,9 +523,10 @@ body:not(.in-game) #game-shell { display: none; }
   padding: 3cqw;
 }
 
-#board-logo-slot { height: 14cqw; width: 70%; display: flex; align-items: center; justify-content: center; }
+#board-logo-slot { height: 17cqw; width: 70%; display: flex; align-items: center; justify-content: center; }
 #board-logo-slot:empty { display: none; }
-#board-logo-slot img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 1.2cqw; box-shadow: 0 0 0 1px rgba(255, 255, 255, .08), 0 1cqw 2.4cqw rgba(0, 0, 0, .6); animation: fadeIn .8s ease; }
+/* The cftwit mark carries its own soft halo, so no frame around it */
+#board-logo-slot img { max-width: 100%; max-height: 100%; object-fit: contain; animation: fadeIn .8s ease; }
 @keyframes fadeIn { from { opacity: 0; } }
 
 #control { display: flex; flex-direction: column; align-items: center; gap: 1.3cqw; width: 100%; }

@@ -9,8 +9,8 @@
   "dev": { "port": 8787, "host": "localhost" },
   // AUTH_SECRET is a Wrangler secret (npx wrangler secret put AUTH_SECRET), never a var here.
   // For local dev, put it in .dev.vars (gitignored).
-  // Mail goes out through a direct send-email binding (the live setup). The separate
-  // email-worker (hwmnbn-email-worker) has never been deployed; bind EMAIL_WORKER once it is.
+  // Cloudflare Email Sending, same as 8hues (hue-green) and cftwit: env.EMAIL.send({ to, from, ... })
+  // from an @hwmnbn.me address. The old email-worker folder is not used.
   "send_email": [
     { "name": "EMAIL" }
   ],

@@ -1,7 +1,7 @@
 import { Game } from './game';
 import { signSession, verifySession, setCookie, getCookie, hashPassword, verifyPassword } from './auth';
 import { ensureUserByUsername, initCore, initUi, initApp, createUserWithPassword, findUserByEmail, findUserByEmailOrUsername, updateUserOnline, generateVerificationToken, saveVerificationToken, verifyEmailToken } from './db';
-import { sendVerificationEmail, sendWelcomeEmail } from './email';
+import { sendVerificationEmail, sendWelcomeEmail, sendMagicLinkEmail, sendLoginNotificationEmail, type EmailSendBinding } from './email';
 
 /**
  * Available Ollama models for AI-powered game assistance.
@@ -355,10 +355,8 @@ interface Env {
   ASSETS: Fetcher;
   /** The Cloudflare Images binding. */
   IMAGES: any;
-  /** The Cloudflare Email binding for sending emails (legacy). */
-  EMAIL: any;
-  /** The Email Worker service binding for sending emails via HTTP API. */
-  EMAIL_WORKER?: Fetcher;
+  /** Cloudflare Email Sending binding (send_email). */
+  EMAIL: EmailSendBinding;
   /** The D1 database for core game data. */
   monopolyd1: D1Database;
   /** The D1 database for UI/lobby data. */
@@ -836,7 +834,7 @@ async function handleAuthSignup(request: Request, env: Env): Promise<Response> {
     const verificationToken = generateVerificationToken();
     await saveVerificationToken(env.monopolyd1, email, verificationToken);
 
-    // Send verification email via EMAIL_WORKER service binding
+    // Send verification email
     try {
       await sendEmailViaWorker(env, 'verification', {
         email,
@@ -887,7 +885,7 @@ async function handleAuthVerify(request: Request, env: Env): Promise<Response> {
       });
     }
 
-    // Send welcome email via EMAIL_WORKER
+    // Send welcome email
     try {
       await sendEmailViaWorker(env, 'welcome', {
         email: user.email,
@@ -936,7 +934,7 @@ async function handleResendVerification(request: Request, env: Env): Promise<Res
     const verificationToken = generateVerificationToken();
     await saveVerificationToken(env.monopolyd1, email, verificationToken);
 
-    // Send verification email via EMAIL_WORKER
+    // Send verification email
     try {
       await sendEmailViaWorker(env, 'verification', {
         email,
@@ -1316,7 +1314,7 @@ async function handleMagicLinkRequest(request: Request, env: Env): Promise<Respo
       'UPDATE users SET verification_token = ?, verification_expires = ? WHERE email = ?'
     ).bind(magicToken, expiresAt, email).run();
 
-    // Send the magic link email via EMAIL_WORKER
+    // Send the magic link email
     const baseUrl = new URL(request.url).origin;
     const magicLinkUrl = `${baseUrl}/auth/magic-link/verify?token=${magicToken}&email=${encodeURIComponent(email)}`;
 
@@ -1349,136 +1347,31 @@ function generateMagicToken(): string {
 }
 
 /**
- * Sends an email via the EMAIL_WORKER service binding.
- * This uses the separate email-worker which has the proper EMAIL binding configured.
+ * Sends a game email through the Cloudflare Email Sending binding.
  * @param env The environment bindings.
- * @param type The type of email to send ('verification' | 'welcome' | 'magic-link' | 'login-notification').
+ * @param type 'verification' | 'welcome' | 'magic-link' | 'login-notification'.
  * @param data The email data.
  */
 async function sendEmailViaWorker(env: Env, type: string, data: Record<string, any>): Promise<void> {
-  // Prefer EMAIL_WORKER service binding, fall back to direct EMAIL binding
-  if (env.EMAIL_WORKER) {
-    let endpoint = '';
-    let body: Record<string, any> = {};
-
-    switch (type) {
-      case 'verification':
-        endpoint = '/api/send-verification';
-        body = { email: data.email, username: data.username, token: data.token };
-        break;
-      case 'welcome':
-        endpoint = '/api/send-welcome';
-        body = { email: data.email, username: data.username };
-        break;
-      case 'magic-link':
-        endpoint = '/api/send-magic-link';
-        body = { email: data.email, username: data.username, magicLinkUrl: data.magicLinkUrl };
-        break;
-      case 'login-notification':
-        endpoint = '/api/send-login-notification';
-        body = { email: data.email, username: data.username, ip: data.ip, userAgent: data.userAgent };
-        break;
-      default:
-        throw new Error(`Unknown email type: ${type}`);
-    }
-
-    const response = await env.EMAIL_WORKER.fetch(`http://email-worker${endpoint}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    });
-
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({ error: 'Unknown error' }));
-      throw new Error((error as any).error || `Email worker returned ${response.status}`);
-    }
-
-    console.log(`Email sent via EMAIL_WORKER: ${type} to ${data.email}`);
-    return;
+  if (!env.EMAIL) throw new Error('No EMAIL binding configured');
+  const base = 'https://intrepoly.hwmnbn.me';
+  switch (type) {
+    case 'verification':
+      await sendVerificationEmail(env.EMAIL, data.email, data.username, data.token, base);
+      break;
+    case 'welcome':
+      await sendWelcomeEmail(env.EMAIL, data.email, data.username, base);
+      break;
+    case 'magic-link':
+      await sendMagicLinkEmail(env.EMAIL, data.email, data.username, data.magicLinkUrl);
+      break;
+    case 'login-notification':
+      await sendLoginNotificationEmail(env.EMAIL, data.email, data.username, data.ip, data.userAgent);
+      break;
+    default:
+      throw new Error(`Unknown email type: ${type}`);
   }
-
-  // Fallback to legacy EMAIL binding (may not work for arbitrary recipients)
-  if (env.EMAIL) {
-    console.warn('Using legacy EMAIL binding - may not work for all recipients');
-    switch (type) {
-      case 'verification':
-        const { sendVerificationEmail } = await import('./email');
-        await sendVerificationEmail(env.EMAIL, data.email, data.username, data.token, 'https://intrepoly.hwmnbn.me');
-        break;
-      case 'magic-link':
-        await sendMagicLinkEmail(env.EMAIL, data.email, data.username, data.magicLinkUrl);
-        break;
-      case 'login-notification':
-        await sendLoginNotificationEmail(env.EMAIL, data.email, data.username, data.ip, data.userAgent);
-        break;
-      default:
-        console.warn(`No fallback for email type: ${type}`);
-    }
-    return;
-  }
-
-  throw new Error('No email service available (EMAIL_WORKER or EMAIL binding)');
-}
-
-/**
- * Sends a magic link email to the user.
- * @param emailBinding The EMAIL binding.
- * @param toEmail The recipient email.
- * @param username The user's display name.
- * @param magicLinkUrl The URL for the magic link.
- */
-async function sendMagicLinkEmail(emailBinding: any, toEmail: string, username: string, magicLinkUrl: string): Promise<void> {
-  const html = `
-<!DOCTYPE html>
-<html>
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
-<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f5f5f5; margin: 0; padding: 20px;">
-  <div style="max-width: 600px; margin: 0 auto; background: #fff; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 20px rgba(0,0,0,0.1);">
-    <div style="background: linear-gradient(135deg, #c32222, #8a1818); padding: 30px; text-align: center;">
-      <h1 style="color: #fff; margin: 0; font-size: 28px;">🎲 whoBmonopoly</h1>
-      <p style="color: rgba(255,255,255,0.8); margin: 10px 0 0;">Sign in with one click</p>
-    </div>
-    <div style="padding: 30px;">
-      <h2 style="color: #333; margin-top: 0;">Hey ${username}! 👋</h2>
-      <p style="color: #555; line-height: 1.6;">Click the button below to sign in instantly - no password needed!</p>
-      <div style="text-align: center; margin: 30px 0;">
-        <a href="${magicLinkUrl}" style="display: inline-block; background: linear-gradient(135deg, #c32222, #8a1818); color: #fff; text-decoration: none; padding: 14px 28px; border-radius: 8px; font-weight: bold; font-size: 16px;">
-          🔐 Sign In Now
-        </a>
-      </div>
-      <p style="color: #888; font-size: 13px;">This link expires in 15 minutes and can only be used once.</p>
-      <hr style="border: none; border-top: 1px solid #eee; margin: 20px 0;">
-      <p style="color: #999; font-size: 12px;">If you didn't request this, you can safely ignore this email.</p>
-    </div>
-  </div>
-</body>
-</html>`;
-
-  const text = `Hey ${username}!\n\nSign in to whoBmonopoly with one click:\n${magicLinkUrl}\n\nThis link expires in 15 minutes.\n\nIf you didn't request this, ignore this email.`;
-
-  const boundary = '----=_Part_' + Math.random().toString(36).substring(2);
-  const raw = [
-    'From: whoBmonopoly <signin@hwmnbn.me>',
-    `To: ${toEmail}`,
-    'Subject: Sign in to whoBmonopoly - Magic Link',
-    'MIME-Version: 1.0',
-    `Content-Type: multipart/alternative; boundary="${boundary}"`,
-    '',
-    `--${boundary}`,
-    'Content-Type: text/plain; charset=utf-8',
-    '',
-    text,
-    '',
-    `--${boundary}`,
-    'Content-Type: text/html; charset=utf-8',
-    '',
-    html,
-    '',
-    `--${boundary}--`
-  ].join('\r\n');
-
-  const msg = new EmailMessage('signin@hwmnbn.me', toEmail, raw);
-  await emailBinding.send(msg);
+  console.log(`Email sent: ${type}`);
 }
 
 /**
@@ -1539,7 +1432,7 @@ async function handleMagicLinkVerify(request: Request, env: Env): Promise<Respon
     const authSecret = requireAuthSecret(env);
     const sessionToken = await signSession(authSecret, { sub: user.username || email, iat: Date.now() });
 
-    // Send login notification email via EMAIL_WORKER
+    // Send login notification email
     try {
       const ip = request.headers.get('CF-Connecting-IP') || 'Unknown';
       const userAgent = request.headers.get('User-Agent') || 'Unknown';
@@ -1572,61 +1465,6 @@ async function handleMagicLinkVerify(request: Request, env: Env): Promise<Respon
       status: 500
     });
   }
-}
-
-/**
- * Sends a login notification email to the user.
- */
-async function sendLoginNotificationEmail(emailBinding: any, toEmail: string, username: string, ip: string, userAgent: string): Promise<void> {
-  const loginTime = new Date().toUTCString();
-  const html = `
-<!DOCTYPE html>
-<html>
-<head><meta charset="utf-8"></head>
-<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f5f5f5; margin: 0; padding: 20px;">
-  <div style="max-width: 600px; margin: 0 auto; background: #fff; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 20px rgba(0,0,0,0.1);">
-    <div style="background: linear-gradient(135deg, #48bb78, #38a169); padding: 30px; text-align: center;">
-      <h1 style="color: #fff; margin: 0; font-size: 28px;">✅ Login Successful</h1>
-    </div>
-    <div style="padding: 30px;">
-      <h2 style="color: #333; margin-top: 0;">Hello ${username}!</h2>
-      <p style="color: #555;">You've successfully signed in to your whoBmonopoly account.</p>
-      <div style="background: #f9f9f9; border-radius: 8px; padding: 16px; margin: 20px 0;">
-        <p style="margin: 0 0 8px; color: #666; font-size: 14px;"><strong>Time:</strong> ${loginTime}</p>
-        <p style="margin: 0 0 8px; color: #666; font-size: 14px;"><strong>IP:</strong> ${ip}</p>
-        <p style="margin: 0; color: #666; font-size: 14px;"><strong>Device:</strong> ${userAgent.substring(0, 50)}...</p>
-      </div>
-      <p style="color: #888; font-size: 13px;">If this wasn't you, please contact support@hwmnbn.me immediately.</p>
-    </div>
-  </div>
-</body>
-</html>`;
-
-  const text = `Login Successful - whoBmonopoly\n\nHello ${username},\n\nYou've signed in successfully.\n\nTime: ${loginTime}\nIP: ${ip}\n\nIf this wasn't you, contact support@hwmnbn.me`;
-
-  const boundary = '----=_Part_' + Math.random().toString(36).substring(2);
-  const raw = [
-    'From: whoBmonopoly <signin@hwmnbn.me>',
-    `To: ${toEmail}`,
-    'Subject: Login successful - whoBmonopoly',
-    'MIME-Version: 1.0',
-    `Content-Type: multipart/alternative; boundary="${boundary}"`,
-    '',
-    `--${boundary}`,
-    'Content-Type: text/plain; charset=utf-8',
-    '',
-    text,
-    '',
-    `--${boundary}`,
-    'Content-Type: text/html; charset=utf-8',
-    '',
-    html,
-    '',
-    `--${boundary}--`
-  ].join('\r\n');
-
-  const msg = new EmailMessage('signin@hwmnbn.me', toEmail, raw);
-  await emailBinding.send(msg);
 }
 
 /**
@@ -2053,11 +1891,6 @@ async function handleSfuGetSession(request: Request, env: Env, sessionId: string
       headers
     });
   }
-}
-
-// EmailMessage class for Cloudflare Email Workers
-declare class EmailMessage {
-  constructor(from: string, to: string, raw: string);
 }
 
 /**

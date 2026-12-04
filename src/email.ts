@@ -1,229 +1,94 @@
 /**
- * Email service for sending verification and welcome emails using Cloudflare Email Workers.
+ * Game emails, sent with Cloudflare Email Sending (the same `send_email` binding and
+ * structured `send()` call the 8hues app uses). The sender must be on a domain onboarded
+ * to Email Sending; hwmnbn.me is.
  */
 
-// Import EmailMessage as a value from cloudflare:email module
-import { EmailMessage } from 'cloudflare:email';
-
-const FROM_EMAIL = 'noreply@hwmnbn.me';
-const FROM_NAME = 'whoBmonopoly';
-
-/**
- * Creates a MIME-formatted email message.
- * @param to Recipient email address.
- * @param subject Email subject.
- * @param htmlBody HTML content of the email.
- * @param textBody Plain text content of the email.
- * @returns A properly formatted MIME email string.
- */
-function createMimeMessage(to: string, subject: string, htmlBody: string, textBody: string): string {
-  const boundary = `----=_Part_${Date.now()}_${Math.random().toString(36).substring(2)}`;
-
-  const headers = [
-    `From: ${FROM_NAME} <${FROM_EMAIL}>`,
-    `To: ${to}`,
-    `Subject: ${subject}`,
-    `MIME-Version: 1.0`,
-    `Content-Type: multipart/alternative; boundary="${boundary}"`,
-    `Date: ${new Date().toUTCString()}`,
-    `Message-ID: <${Date.now()}.${Math.random().toString(36).substring(2)}@hwmnbn.me>`,
-  ].join('\r\n');
-
-  const body = [
-    '',
-    `--${boundary}`,
-    'Content-Type: text/plain; charset=UTF-8',
-    'Content-Transfer-Encoding: 7bit',
-    '',
-    textBody,
-    '',
-    `--${boundary}`,
-    'Content-Type: text/html; charset=UTF-8',
-    'Content-Transfer-Encoding: 7bit',
-    '',
-    htmlBody,
-    '',
-    `--${boundary}--`,
-  ].join('\r\n');
-
-  return headers + '\r\n' + body;
+export interface EmailSendBinding {
+  send(message: {
+    to: string | string[];
+    from: { email: string; name: string };
+    subject: string;
+    html?: string;
+    text?: string;
+  }): Promise<unknown>;
 }
 
-/**
- * Sends a verification email to a new user.
- * @param emailBinding The Cloudflare Email binding.
- * @param toEmail The recipient's email address.
- * @param username The user's username.
- * @param verificationToken The verification token.
- * @param baseUrl The base URL for verification links.
- */
-export async function sendVerificationEmail(
-  emailBinding: any,
-  toEmail: string,
-  username: string,
-  verificationToken: string,
-  baseUrl: string
-): Promise<void> {
-  const verifyUrl = `${baseUrl}/auth/verify?token=${encodeURIComponent(verificationToken)}`;
+const NOREPLY = { email: 'noreply@hwmnbn.me', name: 'whoBmonopoly' };
+const SIGNIN = { email: 'signin@hwmnbn.me', name: 'whoBmonopoly' };
 
-  const subject = 'Verify your whoBmonopoly account';
+function esc(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
-  const htmlBody = `
-<!DOCTYPE html>
+function layout(title: string, subtitle: string, body: string): string {
+  return `<!DOCTYPE html>
 <html>
-<head>
-  <meta charset="UTF-8">
-  <style>
-    body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; background: #f5f5f5; margin: 0; padding: 20px; }
-    .container { max-width: 600px; margin: 0 auto; background: #fff; border-radius: 10px; overflow: hidden; box-shadow: 0 4px 20px rgba(0,0,0,0.1); }
-    .header { background: linear-gradient(135deg, #c32222, #8a1818); color: #fff; padding: 30px; text-align: center; }
-    .header h1 { margin: 0; font-size: 28px; }
-    .content { padding: 30px; }
-    .button { display: inline-block; background: linear-gradient(135deg, #ff7a59, #ffc15a); color: #1f2933; padding: 14px 30px; text-decoration: none; border-radius: 6px; font-weight: bold; margin: 20px 0; }
-    .footer { background: #f0f0f0; padding: 20px; text-align: center; font-size: 12px; color: #666; }
-    .code { background: #f5f5f5; padding: 10px 15px; border-radius: 4px; font-family: monospace; font-size: 14px; }
-  </style>
-</head>
-<body>
-  <div class="container">
-    <div class="header">
-      <h1>whoBmonopoly</h1>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
+<body style="margin:0;padding:24px;background:#0b0d12;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#e9ecf3">
+  <div style="max-width:560px;margin:0 auto;background:#151a26;border:1px solid #2a3144;border-radius:14px;overflow:hidden">
+    <div style="padding:28px 28px 20px;text-align:center;border-bottom:1px solid #2a3144">
+      <div style="display:inline-block;width:44px;height:44px;line-height:44px;border-radius:12px;background:#f0b429;color:#1d1504;font-weight:800;font-size:16px">wB</div>
+      <h1 style="margin:12px 0 4px;font-size:22px;color:#ffd166">${esc(title)}</h1>
+      <p style="margin:0;color:#8a93a8;font-size:14px">${esc(subtitle)}</p>
     </div>
-    <div class="content">
-      <h2>Welcome, ${username}!</h2>
-      <p>Thanks for signing up for whoBmonopoly! Please verify your email address to get started.</p>
-      <p style="text-align: center;">
-        <a href="${verifyUrl}" class="button">Verify Email Address</a>
-      </p>
-      <p>Or copy and paste this link into your browser:</p>
-      <p class="code">${verifyUrl}</p>
-      <p>This link will expire in 24 hours.</p>
-      <p>If you didn't create an account, you can safely ignore this email.</p>
-    </div>
-    <div class="footer">
-      <p>whoBmonopoly - The Ultimate Multiplayer Monopoly Experience</p>
-      <p>This is an automated message, please do not reply.</p>
-    </div>
+    <div style="padding:24px 28px;font-size:15px;line-height:1.6">${body}</div>
+    <div style="padding:16px 28px;border-top:1px solid #2a3144;color:#6b7387;font-size:12px;text-align:center">whoBmonopoly · intrepoly.hwmnbn.me</div>
   </div>
 </body>
 </html>`;
-
-  const textBody = `
-Welcome to whoBmonopoly, ${username}!
-
-Thanks for signing up! Please verify your email address by clicking the link below:
-
-${verifyUrl}
-
-This link will expire in 24 hours.
-
-If you didn't create an account, you can safely ignore this email.
-
-- The whoBmonopoly Team
-`;
-
-  try {
-    const mimeMessage = createMimeMessage(toEmail, subject, htmlBody, textBody);
-    const message = new EmailMessage(FROM_EMAIL, toEmail, mimeMessage);
-    await emailBinding.send(message);
-    console.log(`Verification email sent to ${toEmail}`);
-  } catch (error) {
-    console.error(`Failed to send verification email to ${toEmail}:`, error);
-    throw error;
-  }
 }
 
-/**
- * Sends a welcome email after successful verification.
- * @param emailBinding The Cloudflare Email binding.
- * @param toEmail The recipient's email address.
- * @param username The user's username.
- * @param baseUrl The base URL for the game.
- */
-export async function sendWelcomeEmail(
-  emailBinding: any,
-  toEmail: string,
-  username: string,
-  baseUrl: string
-): Promise<void> {
-  const lobbyUrl = `${baseUrl}/lobby.html`;
+function button(href: string, label: string): string {
+  return `<p style="text-align:center;margin:26px 0"><a href="${esc(href)}" style="display:inline-block;background:#f0b429;color:#1d1504;text-decoration:none;padding:13px 26px;border-radius:10px;font-weight:700">${esc(label)}</a></p>`;
+}
 
-  const subject = 'Welcome to whoBmonopoly!';
+export async function sendVerificationEmail(email: EmailSendBinding, to: string, username: string, token: string, baseUrl: string): Promise<void> {
+  const url = `${baseUrl}/auth/verify?token=${encodeURIComponent(token)}`;
+  const html = layout('Verify your email', 'One click and you are in', `
+    <p>Hey ${esc(username)}, thanks for signing up. Confirm this is your email address:</p>
+    ${button(url, 'Verify email address')}
+    <p style="color:#8a93a8;font-size:13px">Or paste this link into your browser:<br><span style="word-break:break-all">${esc(url)}</span></p>
+    <p style="color:#8a93a8;font-size:13px">The link expires in 24 hours. If you didn't create an account, ignore this email.</p>`);
+  const text = `Hey ${username}, thanks for signing up for whoBmonopoly.\n\nVerify your email address:\n${url}\n\nThe link expires in 24 hours. If you didn't create an account, ignore this email.`;
+  await email.send({ to, from: NOREPLY, subject: 'Verify your whoBmonopoly account', html, text });
+}
 
-  const htmlBody = `
-<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="UTF-8">
-  <style>
-    body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; background: #f5f5f5; margin: 0; padding: 20px; }
-    .container { max-width: 600px; margin: 0 auto; background: #fff; border-radius: 10px; overflow: hidden; box-shadow: 0 4px 20px rgba(0,0,0,0.1); }
-    .header { background: linear-gradient(135deg, #c32222, #8a1818); color: #fff; padding: 30px; text-align: center; }
-    .header h1 { margin: 0; font-size: 28px; }
-    .content { padding: 30px; }
-    .button { display: inline-block; background: linear-gradient(135deg, #ff7a59, #ffc15a); color: #1f2933; padding: 14px 30px; text-decoration: none; border-radius: 6px; font-weight: bold; margin: 20px 0; }
-    .footer { background: #f0f0f0; padding: 20px; text-align: center; font-size: 12px; color: #666; }
-    .feature { padding: 10px 0; border-bottom: 1px solid #eee; }
-    .feature:last-child { border-bottom: none; }
-    .emoji { font-size: 24px; margin-right: 10px; }
-  </style>
-</head>
-<body>
-  <div class="container">
-    <div class="header">
-      <h1>whoBmonopoly</h1>
-    </div>
-    <div class="content">
-      <h2>Your email is verified, ${username}!</h2>
-      <p>Welcome to whoBmonopoly! Your account is now fully activated and you're ready to play.</p>
+export async function sendWelcomeEmail(email: EmailSendBinding, to: string, username: string, baseUrl: string): Promise<void> {
+  const url = `${baseUrl}/lobby.html`;
+  const html = layout(`Welcome, ${username}`, 'Your account is ready', `
+    <p>You're all set. Play friends or AI opponents, buy and trade properties, build houses and hotels, and ask the AI for strategy when you're stuck.</p>
+    ${button(url, 'Start playing')}
+    <p style="color:#8a93a8;font-size:13px">Good luck at the table.</p>`);
+  const text = `Welcome to whoBmonopoly, ${username}!\n\nYour account is ready. Start playing: ${url}\n\nGood luck at the table.`;
+  await email.send({ to, from: NOREPLY, subject: 'Welcome to whoBmonopoly', html, text });
+}
 
-      <h3>What you can do now:</h3>
-      <div class="feature"><span class="emoji">🎲</span> Play against friends or AI opponents</div>
-      <div class="feature"><span class="emoji">💰</span> Buy, sell, and trade properties</div>
-      <div class="feature"><span class="emoji">🏠</span> Build houses and hotels</div>
-      <div class="feature"><span class="emoji">🤖</span> Get AI-powered strategy advice</div>
-      <div class="feature"><span class="emoji">💬</span> Chat with other players</div>
+export async function sendMagicLinkEmail(email: EmailSendBinding, to: string, username: string, magicLinkUrl: string): Promise<void> {
+  const html = layout('Sign in to whoBmonopoly', 'No password needed', `
+    <p>Hey ${esc(username)}, tap the button to sign in.</p>
+    ${button(magicLinkUrl, 'Sign in')}
+    <p style="color:#8a93a8;font-size:13px">The link expires in 15 minutes and works once. If you didn't ask for it, ignore this email.</p>`);
+  const text = `Hey ${username},\n\nSign in to whoBmonopoly:\n${magicLinkUrl}\n\nThe link expires in 15 minutes and works once. If you didn't ask for it, ignore this email.`;
+  await email.send({ to, from: SIGNIN, subject: 'Your whoBmonopoly sign-in link', html, text });
+}
 
-      <p style="text-align: center;">
-        <a href="${lobbyUrl}" class="button">Start Playing Now</a>
-      </p>
-
-      <p>Good luck and have fun!</p>
-    </div>
-    <div class="footer">
-      <p>whoBmonopoly - The Ultimate Multiplayer Monopoly Experience</p>
-      <p>This is an automated message, please do not reply.</p>
-    </div>
-  </div>
-</body>
-</html>`;
-
-  const textBody = `
-Welcome to whoBmonopoly, ${username}!
-
-Your email has been verified and your account is now fully activated!
-
-What you can do now:
-- Play against friends or AI opponents
-- Buy, sell, and trade properties
-- Build houses and hotels
-- Get AI-powered strategy advice
-- Chat with other players
-
-Start playing now: ${lobbyUrl}
-
-Good luck and have fun!
-
-- The whoBmonopoly Team
-`;
-
-  try {
-    const mimeMessage = createMimeMessage(toEmail, subject, htmlBody, textBody);
-    const message = new EmailMessage(FROM_EMAIL, toEmail, mimeMessage);
-    await emailBinding.send(message);
-    console.log(`Welcome email sent to ${toEmail}`);
-  } catch (error) {
-    console.error(`Failed to send welcome email to ${toEmail}:`, error);
-    throw error;
-  }
+export async function sendLoginNotificationEmail(email: EmailSendBinding, to: string, username: string, ip: string, userAgent: string): Promise<void> {
+  const when = new Date().toUTCString();
+  const device = (userAgent || 'Unknown').slice(0, 80);
+  const html = layout('New sign-in', `Hello ${username}`, `
+    <p>Your whoBmonopoly account was just signed in.</p>
+    <table style="width:100%;font-size:14px;color:#c4cada;border-collapse:collapse">
+      <tr><td style="padding:4px 0;color:#8a93a8;width:70px">Time</td><td>${esc(when)}</td></tr>
+      <tr><td style="padding:4px 0;color:#8a93a8">IP</td><td>${esc(ip)}</td></tr>
+      <tr><td style="padding:4px 0;color:#8a93a8">Device</td><td>${esc(device)}</td></tr>
+    </table>
+    <p style="color:#8a93a8;font-size:13px;margin-top:18px">If this wasn't you, contact support@hwmnbn.me.</p>`);
+  const text = `Hello ${username},\n\nYour whoBmonopoly account was just signed in.\n\nTime: ${when}\nIP: ${ip}\nDevice: ${device}\n\nIf this wasn't you, contact support@hwmnbn.me.`;
+  await email.send({ to, from: SIGNIN, subject: 'New sign-in to whoBmonopoly', html, text });
 }
