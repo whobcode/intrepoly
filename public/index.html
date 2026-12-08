@@ -23,7 +23,7 @@
 			<button id="sharelink" class="chip" type="button" title="Copy invite link">Copy invite</button>
 		</nav>
 		<div id="ai-toolbar" class="ai-ask">
-			<select id="ollamaModelSelect" title="AI model"></select>
+			<select id="aiModelSelect" title="AI model"></select>
 			<input id="aiPromptInput" type="text" placeholder="Ask the AI for strategy…" />
 			<button id="aiAskBtn" type="button">Ask</button>
 			<span id="aiStatus"></span>
@@ -38,6 +38,16 @@
 
 	<div id="loginmodal" class="login-card" style="display:none;">
 		<h3>Sign in to whoBmonopoly</h3>
+		<div id="crew-section" class="login-block">
+			<div class="login-block-title">Got the passphrase?</div>
+			<div class="login-row crew-row">
+				<input id="crew-pass" type="password" placeholder="passphrase" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
+				<button id="crew-go" type="button" class="btn btn-primary">Enter</button>
+			</div>
+			<div id="crew-remembered" class="login-block-sub" hidden></div>
+			<div id="crew-pick" class="crew-pick" hidden></div>
+			<div id="crew-status" class="login-status"></div>
+		</div>
 		<div id="magic-link-section" class="login-block">
 			<div class="login-block-title">Magic link</div>
 			<div class="login-block-sub">No password needed. We email you a sign-in link.</div>
@@ -383,7 +393,7 @@
 
 	<script type="module" src="js/main.js"></script>
 	<script type="module" src="js/chat.js"></script>
-	<script type="module" src="js/ollama-ai.js"></script>
+	<script type="module" src="js/ai-strategy.js"></script>
 	<script type="module" src="js/board-logo.js"></script>
 </body>
 </html>

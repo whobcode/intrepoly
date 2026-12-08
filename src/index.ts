@@ -1,24 +1,9 @@
 import { Game } from './game';
 import { signSession, verifySession, setCookie, getCookie, hashPassword, verifyPassword } from './auth';
-import { ensureUserByUsername, initCore, initUi, initApp, createUserWithPassword, findUserByEmail, findUserByEmailOrUsername, updateUserOnline, generateVerificationToken, saveVerificationToken, verifyEmailToken } from './db';
+import { ensureUserByUsername, listCrew, claimCrewSlot, initCore, initUi, initApp, createUserWithPassword, findUserByEmail, findUserByEmailOrUsername, updateUserOnline, generateVerificationToken, saveVerificationToken, verifyEmailToken } from './db';
+import { AI_TEXT_MODELS, DEFAULT_TEXT_MODEL, runText } from './ai';
 import { sendVerificationEmail, sendWelcomeEmail, sendMagicLinkEmail, sendLoginNotificationEmail, type EmailSendBinding } from './email';
 
-/**
- * Available Ollama models for AI-powered game assistance.
- */
-const OLLAMA_MODELS = [
-  { id: 'deepseek-v3.1:671b-cloud', name: 'DeepSeek V3.1 (671B)', type: 'text' },
-  { id: 'gpt-oss:120b-cloud', name: 'GPT-OSS (120B)', type: 'text' },
-  { id: 'qwen3-vl:235b-instruct-cloud', name: 'Qwen3 VL Instruct (235B)', type: 'vision' },
-  { id: 'qwen3-vl:235b-cloud', name: 'Qwen3 VL (235B)', type: 'vision' },
-  { id: 'qwen3-coder:480b-cloud', name: 'Qwen3 Coder (480B)', type: 'text' },
-  { id: 'glm-4.6:cloud', name: 'GLM 4.6', type: 'text' },
-  { id: 'minimax-m2:cloud', name: 'MiniMax M2', type: 'text' },
-  { id: 'gemini-3-pro-preview:latest', name: 'Gemini 3 Pro Preview', type: 'vision' },
-  { id: 'kimi-k2-thinking:cloud', name: 'Kimi K2 Thinking', type: 'text' },
-  { id: 'cogito-2.1:671b-cloud', name: 'Cogito 2.1 (671B)', type: 'text' },
-  { id: 'kimi-k2:1t-cloud', name: 'Kimi K2 (1T)', type: 'text' }
-];
 
 /**
  * The main fetch handler for the Cloudflare Worker.
@@ -59,6 +44,9 @@ export default {
     // Auth endpoints
     if (path === '/auth/login' && request.method === 'POST') {
       return handleAuthLogin(request, env);
+    }
+    if (path === '/auth/passphrase' && request.method === 'POST') {
+      return handleCrewPassphrase(request, env);
     }
     if (path === '/auth/signup' && request.method === 'POST') {
       return handleAuthSignup(request, env);
@@ -120,10 +108,9 @@ export default {
       return handleMagicLinkVerify(request, env);
     }
 
-    // Ollama AI endpoints
-    if (path === '/api/ollama/models' && request.method === 'GET') {
-      const defaultModel = env.OLLAMA_MODEL || 'deepseek-v3.1:671b-cloud';
-      return json({ models: OLLAMA_MODELS, default: defaultModel });
+    // Strategy box and @ai chat (Cloudflare Workers AI)
+    if (path === '/api/strategy/models' && request.method === 'GET') {
+      return json({ models: AI_TEXT_MODELS, default: DEFAULT_TEXT_MODEL });
     }
 
     // TURN credentials endpoint for WebRTC video chat
@@ -152,26 +139,24 @@ export default {
       return handleSfuGetSession(request, env, sessionId!);
     }
 
-    if (path === '/api/ollama/chat' && request.method === 'POST') {
+    if (path === '/api/strategy/chat' && request.method === 'POST') {
       const body = await safeJson(request);
-      const model = body?.model || env.OLLAMA_MODEL || 'deepseek-v3.1:671b-cloud';
+      const model = body?.model || DEFAULT_TEXT_MODEL;
       const prompt = body?.prompt || body?.message;
-
-      if (!prompt) {
-        return json({ error: 'prompt or message required' }, 400);
+      if (!prompt) return json({ error: 'prompt or message required' }, 400);
+      if (!AI_TEXT_MODELS.some(m => m.id === model)) {
+        return json({ error: 'Invalid model', allowed: AI_TEXT_MODELS.map(m => m.id) }, 400);
       }
-
-      // Validate model is in the allowed list
-      const validModel = OLLAMA_MODELS.find(m => m.id === model);
-      if (!validModel) {
-        return json({ error: 'Invalid model', allowed: OLLAMA_MODELS.map(m => m.id) }, 400);
-      }
-
       try {
-        const result = await callOllama(env, model, prompt, body?.gameState);
-        return json({ model, response: result, success: true });
+        const response = await runText(env.AI, model, {
+          system: 'You are a helpful AI assistant for Monopoly game strategy. Be concise and practical.',
+          prompt: buildPrompt(prompt, body?.gameState),
+          maxTokens: 600,
+        });
+        if (!response) return json({ error: 'The AI gave no answer. Try again or pick another model.' }, 502);
+        return json({ model, response, success: true });
       } catch (e: any) {
-        return json({ error: 'Ollama API call failed', details: e?.message ?? String(e) }, 500);
+        return json({ error: 'AI call failed', details: e?.message ?? String(e) }, 500);
       }
     }
 
@@ -367,14 +352,12 @@ interface Env {
   ALLOWED_AI_MODELS?: string;
   /** The secret key for signing authentication tokens. */
   AUTH_SECRET?: string;
+  /** Shared passphrase for the members' quick sign-in (Wrangler secret). */
+  CREW_PASSPHRASE?: string;
+  /** How many passphrase members there can be (default 4). */
+  CREW_SLOTS?: string;
   /** The D1 database for application data. */
   DB?: D1Database;
-  /** The Ollama API host URL. */
-  OLLAMA_HOST?: string;
-  /** The Ollama API key (secret). */
-  OLLAMA_API_KEY?: string;
-  /** The default Ollama model to use. */
-  OLLAMA_MODEL?: string;
   /** Cloudflare TURN Token ID. */
   TURN_TOKEN_ID?: string;
   /** Cloudflare TURN API Token (set via wrangler secret). */
@@ -463,7 +446,7 @@ function classifyModel(id: string): string {
  * @returns The ID of the default model.
  */
 function getDefaultModel(env: Env, allowed?: string[]): string {
-  const fallback = env.DEFAULT_AI_MODEL || '@cf/meta/llama-2-7b-chat-int8';
+  const fallback = env.DEFAULT_AI_MODEL || DEFAULT_TEXT_MODEL;
   if (!allowed || allowed.length === 0) return fallback;
   return allowed.includes(fallback) ? fallback : allowed[0];
 }
@@ -476,58 +459,13 @@ function getDefaultModel(env: Env, allowed?: string[]): string {
  */
 function buildPrompt(userPrompt?: string, gameState?: any): string {
   const base = `You are an expert Monopoly strategy assistant. Be concise, avoid hallucinations, and prefer valid actions given rules. If the state is incomplete, state assumptions briefly.`;
-  const state = gameState ? `\n\nGame State JSON:\n${JSON.stringify(gameState)}` : '';
+  // Leave out chat and old log lines so the prompt stays well inside the models' context limits.
+  const trimmed = gameState && typeof gameState === 'object'
+    ? { ...gameState, chat: undefined, log: Array.isArray(gameState.log) ? gameState.log.slice(-15) : undefined }
+    : gameState;
+  const state = trimmed ? `\n\nGame State JSON:\n${JSON.stringify(trimmed).slice(0, 30000)}` : '';
   const user = userPrompt ? `\n\nUser: ${userPrompt}` : '';
   return `${base}${state}${user}`;
-}
-
-/**
- * Calls the Ollama Cloud API with a given model and prompt.
- * @param env The environment bindings.
- * @param model The Ollama model ID to use.
- * @param prompt The user's prompt.
- * @param gameState Optional game state context.
- * @returns The AI response text.
- */
-async function callOllama(env: Env, model: string, prompt: string, gameState?: any): Promise<string> {
-  const host = env.OLLAMA_HOST || 'https://ollama.com';
-  const apiKey = env.OLLAMA_API_KEY;
-
-  if (!apiKey) {
-    throw new Error('OLLAMA_API_KEY not configured. Please set it using: npx wrangler secret put OLLAMA_API_KEY');
-  }
-
-  const fullPrompt = buildPrompt(prompt, gameState);
-
-  const response = await fetch(`${host}/api/chat`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${apiKey}`
-    },
-    body: JSON.stringify({
-      model: model,
-      messages: [
-        {
-          role: 'system',
-          content: 'You are a helpful AI assistant for Monopoly game strategy. Be concise and practical.'
-        },
-        {
-          role: 'user',
-          content: fullPrompt
-        }
-      ],
-      stream: false
-    })
-  });
-
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Ollama API error (${response.status}): ${errorText}`);
-  }
-
-  const data = await response.json() as any;
-  return data.message?.content || data.response || '';
 }
 
 /**
@@ -723,6 +661,91 @@ async function handleAuthLogin(request: Request, env: Env): Promise<Response> {
     });
   } catch (e: any) {
     return json({ error: e?.message || 'login failed' }, 500);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Passphrase members: a small fixed group signs in with one shared passphrase.
+// The first time, each picks a username (while slots are free); after that they
+// pick their name from the list. No email, no password, and a one-year session.
+// ---------------------------------------------------------------------------
+const CREW_SESSION_DAYS = 365;
+const CREW_MAX_FAILS = 10;               // wrong passphrases per IP...
+const CREW_FAIL_WINDOW_MS = 15 * 60_000; // ...per 15 minutes
+const CREW_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{1,23}$/;
+
+function crewSlots(env: Env): number {
+  const n = parseInt(env.CREW_SLOTS || '4', 10);
+  return Number.isFinite(n) && n >= 0 ? n : 4;
+}
+
+/** Compares two strings without leaking where they differ. */
+async function samePassphrase(a: string, b: string): Promise<boolean> {
+  const enc = new TextEncoder();
+  const [ha, hb] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(a)),
+    crypto.subtle.digest('SHA-256', enc.encode(b)),
+  ]);
+  return (crypto.subtle as any).timingSafeEqual(ha, hb);
+}
+
+async function handleCrewPassphrase(request: Request, env: Env): Promise<Response> {
+  try {
+    const expected = (env.CREW_PASSPHRASE || '').trim().toLowerCase();
+    if (!expected) return json({ error: 'Passphrase sign-in is not set up.' }, 503);
+    const body = await request.json<any>().catch(() => ({}));
+    const passphrase = String(body?.passphrase || '').trim().toLowerCase();
+    const wanted = String(body?.username || '').trim();
+    const db = env.monopolyd1;
+    await initCore(db);
+
+    const ip = request.headers.get('CF-Connecting-IP') || 'local';
+    const since = Date.now() - CREW_FAIL_WINDOW_MS;
+    const fails: any = await db.prepare('SELECT COUNT(*) AS n FROM crew_attempts WHERE ip=? AND at>?').bind(ip, since).first();
+    if ((fails?.n || 0) >= CREW_MAX_FAILS) return json({ error: 'Too many wrong tries. Wait 15 minutes.' }, 429);
+    if (!passphrase || !(await samePassphrase(passphrase, expected))) {
+      await db.batch([
+        db.prepare('INSERT INTO crew_attempts (ip, at) VALUES (?, ?)').bind(ip, Date.now()),
+        db.prepare('DELETE FROM crew_attempts WHERE at<?').bind(since),
+      ]);
+      return json({ error: 'Wrong passphrase.' }, 401);
+    }
+
+    const slots = crewSlots(env);
+    const members = await listCrew(db);
+    const roster = () => ({ members, slots, open: Math.max(0, slots - members.length) });
+    if (!wanted) return json({ ok: true, ...roster() });
+
+    let name = members.find((m) => m.toLowerCase() === wanted.toLowerCase());
+    if (!name) {
+      if (!CREW_NAME_RE.test(wanted)) {
+        return json({ error: 'Names are 2-24 letters, numbers, dots, dashes or underscores.', ...roster() }, 400);
+      }
+      const taken = await db.prepare('SELECT 1 FROM users WHERE LOWER(username)=?').bind(wanted.toLowerCase()).first();
+      if (taken || wanted.toLowerCase() === 'whobcode13') {
+        return json({ error: 'That name belongs to someone else. Pick another.', ...roster() }, 409);
+      }
+      try {
+        if (!(await claimCrewSlot(db, wanted, slots))) {
+          return json({ error: `All ${slots} spots are taken.`, ...roster() }, 403);
+        }
+      } catch {
+        return json({ error: 'That name was just taken. Pick another.', ...roster() }, 409);
+      }
+      name = wanted;
+    }
+
+    await updateUserOnline(db, name, true);
+    const now = Date.now();
+    const token = await signSession(requireAuthSecret(env), { sub: name, iat: now, exp: now + CREW_SESSION_DAYS * 86_400_000 });
+    return new Response(JSON.stringify({ ok: true, user: name }), {
+      headers: {
+        'Set-Cookie': setCookie('SESSION', token, { maxAge: CREW_SESSION_DAYS * 86_400, host: new URL(request.url).hostname }),
+        'Content-Type': 'application/json',
+      },
+    });
+  } catch (e: any) {
+    return json({ error: e?.message || 'Passphrase sign-in failed.' }, 500);
   }
 }
 

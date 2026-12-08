@@ -468,6 +468,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
   };
   if (loginCancel) loginCancel.onclick = closeLogin;
+  initCrewSignIn();
   if (signupBtn) signupBtn.onclick = async () => {
     const email = document.getElementById('email').value.trim();
     const username = document.getElementById('username').value.trim();
@@ -653,3 +654,91 @@ function refreshTradeModal(gs) {
 
 // Keep WebSocket alive
 setInterval(() => { try { send('ping'); } catch {} }, 30000);
+
+// Passphrase sign-in for the member group. The name a member signs in with is remembered
+// on this device, so next time the passphrase alone gets them in.
+function initCrewSignIn() {
+  const pass = document.getElementById('crew-pass');
+  const go = document.getElementById('crew-go');
+  const pick = document.getElementById('crew-pick');
+  const status = document.getElementById('crew-status');
+  const remembered = document.getElementById('crew-remembered');
+  if (!pass || !go || !pick || !status || !remembered) return;
+  const KEY = 'crewName';
+
+  const showRemembered = () => {
+    const name = localStorage.getItem(KEY);
+    remembered.hidden = !name;
+    remembered.replaceChildren();
+    if (!name) return;
+    const b = document.createElement('b'); b.textContent = name;
+    const change = document.createElement('a'); change.href = '#'; change.textContent = 'not you?';
+    change.onclick = (e) => { e.preventDefault(); localStorage.removeItem(KEY); showRemembered(); };
+    remembered.append('Signs you in as ', b, ' · ', change);
+  };
+
+  const signedIn = (name) => {
+    localStorage.setItem(KEY, name);
+    status.textContent = `Welcome, ${name}!`;
+    window.location.href = '/menu.html';
+  };
+
+  const showRoster = (data) => {
+    pick.replaceChildren();
+    const members = data.members || [];
+    if (members.length) {
+      const label = document.createElement('div'); label.className = 'login-block-sub'; label.textContent = 'Who are you?';
+      const names = document.createElement('div'); names.className = 'crew-names';
+      for (const m of members) {
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'btn'; b.textContent = m;
+        b.onclick = () => submit(m);
+        names.append(b);
+      }
+      pick.append(label, names);
+    }
+    if (data.open > 0) {
+      const label = document.createElement('div'); label.className = 'login-block-sub';
+      label.textContent = members.length
+        ? `New here? Pick your name (${data.open} of ${data.slots} spots left)`
+        : `Pick your name (${data.open} of ${data.slots} spots left)`;
+      const row = document.createElement('div'); row.className = 'login-row crew-row';
+      const input = document.createElement('input'); input.type = 'text'; input.maxLength = 24; input.placeholder = 'your name'; input.autocapitalize = 'off'; input.spellcheck = false;
+      const claim = document.createElement('button'); claim.type = 'button'; claim.className = 'btn btn-primary'; claim.textContent = 'Claim';
+      const doClaim = () => { const v = input.value.trim(); if (v) submit(v); };
+      claim.onclick = doClaim;
+      input.onkeydown = (e) => { if (e.key === 'Enter') doClaim(); };
+      row.append(input, claim);
+      pick.append(label, row);
+    } else if (!members.length) {
+      pick.append('No spots are set up.');
+    }
+    pick.hidden = false;
+  };
+
+  let busy = false;
+  async function submit(username = '') {
+    const phrase = pass.value.trim();
+    if (!phrase || busy) return;
+    busy = true; go.disabled = true; status.textContent = '';
+    try {
+      const { crewSignIn } = await import('./auth.js');
+      let data = await crewSignIn(phrase, username);
+      if (data.ok && data.user) return signedIn(data.user);
+      // A remembered name that no longer works: forget it and show the list instead.
+      if (!data.ok && username && username === localStorage.getItem(KEY) && data.members) {
+        localStorage.removeItem(KEY); showRemembered();
+      }
+      if (data.members) showRoster(data);
+      if (!data.ok) status.textContent = data.error || 'Sign-in failed.';
+    } catch {
+      status.textContent = 'Sign-in failed. Check your connection.';
+    } finally {
+      busy = false; go.disabled = false;
+    }
+  }
+
+  const start = () => submit(localStorage.getItem(KEY) || '');
+  go.onclick = start;
+  pass.onkeydown = (e) => { if (e.key === 'Enter') start(); };
+  showRemembered();
+}

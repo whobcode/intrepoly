@@ -1,10 +1,10 @@
-// Ollama AI Integration for Intrepoly
+// Strategy box: asks Cloudflare Workers AI (via /api/strategy/*) for Monopoly advice
 
-let selectedModel = 'deepseek-v3.1:671b-cloud';
+let selectedModel = '';
 let availableModels = [];
 
 // DOM Elements
-const modelSelect = document.getElementById('ollamaModelSelect');
+const modelSelect = document.getElementById('aiModelSelect');
 const promptInput = document.getElementById('aiPromptInput');
 const askBtn = document.getElementById('aiAskBtn');
 const statusEl = document.getElementById('aiStatus');
@@ -13,21 +13,21 @@ const responseContent = document.getElementById('ai-response-content');
 const responseClose = document.getElementById('ai-response-close');
 const responseOverlay = document.getElementById('ai-response-overlay');
 
-// Load available Ollama models
+// Load the available models
 async function loadModels() {
   try {
-    const response = await fetch('/api/ollama/models');
+    const response = await fetch('/api/strategy/models');
     const data = await response.json();
 
     availableModels = data.models || [];
-    const defaultModel = data.default || 'deepseek-v3.1:671b-cloud';
+    const defaultModel = data.default || (availableModels[0] && availableModels[0].id) || '';
 
     // Populate dropdown
     modelSelect.innerHTML = '';
     availableModels.forEach(model => {
       const option = document.createElement('option');
       option.value = model.id;
-      option.textContent = model.name + (model.type === 'vision' ? ' 👁️' : '');
+      option.textContent = model.name;
       modelSelect.appendChild(option);
     });
 
@@ -36,7 +36,7 @@ async function loadModels() {
     selectedModel = defaultModel;
 
     // Save to localStorage
-    const savedModel = localStorage.getItem('ollama_selected_model');
+    const savedModel = localStorage.getItem('ai_model');
     if (savedModel && availableModels.some(m => m.id === savedModel)) {
       modelSelect.value = savedModel;
       selectedModel = savedModel;
@@ -90,22 +90,22 @@ async function askAI() {
   promptInput.disabled = true;
 
   try {
-    const response = await fetch('/api/ollama/chat', {
+    const response = await fetch('/api/strategy/chat', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({
         model: selectedModel,
-        prompt: prompt
+        prompt: prompt,
+        gameState: window.__state?.lastGameState
       })
     });
 
+    const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      throw new Error(`HTTP ${response.status}: ${await response.text()}`);
+      throw new Error(data.error || `HTTP ${response.status}`);
     }
-
-    const data = await response.json();
 
     if (data.success && data.response) {
       setStatus('✓ Response received', 'success');
@@ -126,7 +126,7 @@ async function askAI() {
 // Event Listeners
 modelSelect.addEventListener('change', () => {
   selectedModel = modelSelect.value;
-  localStorage.setItem('ollama_selected_model', selectedModel);
+  localStorage.setItem('ai_model', selectedModel);
   setStatus(`Switched to ${modelSelect.options[modelSelect.selectedIndex].text}`, 'success');
 });
 

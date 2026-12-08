@@ -6,6 +6,8 @@ export interface Session {
   sub: string;
   /** The timestamp when the session was issued. */
   iat: number;
+  /** Optional expiry (ms). Passphrase members get long sessions; everyone else uses the 30-day default. */
+  exp?: number;
 }
 
 const encoder = new TextEncoder();
@@ -71,9 +73,9 @@ export async function verifySession(secret: string, token: string): Promise<Sess
     const json = atob(payloadB64.replace(/-/g, '+').replace(/_/g, '/'));
     const obj = JSON.parse(json) as Session;
     // Sessions last as long as the cookie (30 days); older tokens are refused.
-    if (typeof obj.iat !== 'number' || Date.now() - obj.iat > SESSION_MAX_AGE_MS || obj.iat > Date.now() + 60_000) {
-      return undefined;
-    }
+    if (typeof obj.iat !== 'number' || obj.iat > Date.now() + 60_000) return undefined;
+    const expiresAt = typeof obj.exp === 'number' ? obj.exp : obj.iat + SESSION_MAX_AGE_MS;
+    if (Date.now() > expiresAt) return undefined;
     return obj;
   } catch {
     return undefined;

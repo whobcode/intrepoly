@@ -49,3 +49,15 @@ export async function deleteLobby(roomId) {
   if (!res.ok) throw new Error(data.error || 'Failed to delete lobby');
   return data;
 }
+
+// Passphrase members. Without a username it returns the member list and free slots;
+// with one it signs in as that member, or claims a free slot for a new name.
+export async function crewSignIn(passphrase, username = '') {
+  const res = await fetch('/auth/passphrase', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ passphrase, username })
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, ...data };
+}

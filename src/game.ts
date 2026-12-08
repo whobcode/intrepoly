@@ -1,6 +1,7 @@
 import { GameState, WebSocketMessage, Player } from './types';
 import { Square, Card, squares as squareData, chanceCards as chanceCardData, communityChestCards as communityChestCardData } from './board-data';
 import { getCookie, verifySession } from './auth';
+import { DEFAULT_TEXT_MODEL, runText } from './ai';
 
 /** How rent is charged when a card sends a player to the nearest railroad or utility. */
 type RentMode = 'double-railroad' | 'utility-ten-times';
@@ -755,7 +756,7 @@ export class Game implements DurableObject {
     if (!m) {
       console.warn('DEFAULT_AI_MODEL not set in environment, using fallback model');
     }
-    return m || '@cf/meta/llama-2-7b-chat-int8';
+    return m || DEFAULT_TEXT_MODEL;
   }
 
   /**
@@ -805,14 +806,19 @@ export class Game implements DurableObject {
     const model = speaker.modelId || this.defaultModel();
     let text = '';
     try {
-      const res = await this.env.AI.run(model, { prompt });
-      text = String((res && (res.response || res.result || res.output || res))).trim();
+      text = await runText(this.env.AI, model, { prompt, maxTokens: 160 });
     } catch {
       text = "Alright, alright — keep the dice rolling.";
     }
     if (!text) return;
     // Trim long responses
-    if (text.length > 300) text = text.slice(0, 300);
+    if (text.length > 300) {
+      // Cut at the last full sentence that fits rather than mid-word.
+      const cut = text.slice(0, 300);
+      const lastStop = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '), cut.lastIndexOf('." '));
+      const end = lastStop + (cut[lastStop + 1] === '"' ? 2 : 1);
+      text = lastStop > 80 ? cut.slice(0, end) : cut.replace(/\s+\S*$/, '') + '…';
+    }
     const aiRandomBytes = new Uint8Array(6);
     crypto.getRandomValues(aiRandomBytes);
     const aiRandomHex = Array.from(aiRandomBytes).map(b => b.toString(16).padStart(2, '0')).join('');
@@ -1473,7 +1479,7 @@ export class Game implements DurableObject {
         You share uplifting quotes about perseverance, loyalty, and playing to win with honor.
         Example: "A true victor builds empires not by crushing others, but by creating value everyone wants."
         Your style: warm, motivational, fierce. You inspire others while playing to dominate.`,
-      modelId: '@cf/mistral/mistral-small-3.1-24b-instruct'
+      modelId: '@cf/mistralai/mistral-small-3.1-24b-instruct'
     },
     // Additional 4 agents for 8-player games
     {
@@ -1484,7 +1490,7 @@ export class Game implements DurableObject {
         You share quotes about logic, precision, and the beauty of optimal strategy.
         Example: "Emotion is the enemy of profit. Calculate the odds, then trust the numbers."
         Your style: precise, analytical, coolly confident. You see the board as an equation to solve.`,
-      modelId: '@cf/google/gemma-3-12b-it'
+      modelId: '@cf/zai-org/glm-5.3'
     },
     {
       name: 'Jubilee',
@@ -1504,7 +1510,7 @@ export class Game implements DurableObject {
         You share dark but profound quotes about power, influence, and human nature.
         Example: "In Monopoly as in life, it is better to be feared as a landlord than loved as a friend."
         Your style: cunning, intellectual, slightly intimidating. You play the meta-game.`,
-      modelId: '@cf/deepseek/deepseek-r1-distill-qwen-32b'
+      modelId: '@cf/deepseek-ai/deepseek-v4.1-flash-1017'
     },
     {
       name: 'Shay',
@@ -1514,7 +1520,7 @@ export class Game implements DurableObject {
         You share peaceful quotes about balance, acceptance, and finding joy in the journey.
         Example: "The board teaches us: accumulate gradually, release attachments, flow with change."
         Your style: calm, centered, deeply wise. You bring peace to the table while dominating quietly.`,
-      modelId: '@cf/meta/llama-3-8b-instruct'
+      modelId: '@cf/meta/llama-4-scout-17b-16e-instruct'
     }
   ];
 
@@ -1687,8 +1693,8 @@ export class Game implements DurableObject {
         'Should you buy this property? Answer YES or NO only:'
       ].join('\n');
 
-      const res = await this.env.AI.run(model, { prompt });
-      const answer = String(res?.response || res?.result || res || '').trim().toUpperCase();
+      const answer = (await runText(this.env.AI, model, { prompt, maxTokens: 8 })).toUpperCase();
+      if (!answer) return moneyAfterBuy >= 200;
       return answer.includes('YES');
     } catch {
       // Fallback: buy if we have enough money and it's a reasonable investment

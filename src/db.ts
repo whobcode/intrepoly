@@ -54,7 +54,9 @@ export async function initCore(monopolyd1: D1Database) {
   const migrations = [
     `ALTER TABLE users ADD COLUMN email_verified INTEGER DEFAULT 0;`,
     `ALTER TABLE users ADD COLUMN verification_token TEXT;`,
-    `ALTER TABLE users ADD COLUMN verification_expires TEXT;`
+    `ALTER TABLE users ADD COLUMN verification_expires TEXT;`,
+    `ALTER TABLE users ADD COLUMN crew INTEGER DEFAULT 0;`,
+    `CREATE TABLE IF NOT EXISTS crew_attempts (ip TEXT NOT NULL, at INTEGER NOT NULL);`
   ];
   for (const m of migrations) {
     try {
@@ -286,4 +288,21 @@ export async function verifyEmailToken(monopolyd1: D1Database, token: string): P
 export async function isEmailVerified(monopolyd1: D1Database, email: string): Promise<boolean> {
   const user = await monopolyd1.prepare('SELECT email_verified FROM users WHERE email=?').bind(email).first();
   return user?.email_verified === 1;
+}
+
+/** Usernames of the passphrase members, oldest first. */
+export async function listCrew(monopolyd1: D1Database): Promise<string[]> {
+  const rows = await monopolyd1.prepare('SELECT username FROM users WHERE crew=1 ORDER BY id').all();
+  return (rows.results || []).map((r: any) => String(r.username));
+}
+
+/**
+ * Creates a passphrase member if a slot is free. The slot check and the insert are one
+ * statement, so two people can't both take the last slot. Returns false when full.
+ */
+export async function claimCrewSlot(monopolyd1: D1Database, username: string, slots: number): Promise<boolean> {
+  const res = await monopolyd1.prepare(
+    'INSERT INTO users (username, gamer_id, crew) SELECT ?, ?, 1 WHERE (SELECT COUNT(*) FROM users WHERE crew=1) < ?'
+  ).bind(username, makeGamerId(), slots).run();
+  return (res.meta?.changes || 0) > 0;
 }

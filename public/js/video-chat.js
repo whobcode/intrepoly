@@ -1,5 +1,4 @@
 // WebRTC Video Chat Manager for Monopoly
-// Based on patterns from ollama implementation
 
 import { getWebSocket, send } from './api.js';
 import { state } from './state.js';

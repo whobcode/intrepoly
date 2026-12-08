@@ -28,14 +28,14 @@ export function toggleChatPanel() {
 
 // Ask AI using the selected model from the dropdown
 async function askAI(prompt) {
-  const modelSelect = document.getElementById('ollamaModelSelect');
-  const selectedModel = modelSelect?.value || 'deepseek-v3.1:671b-cloud';
+  const modelSelect = document.getElementById('aiModelSelect');
+  const selectedModel = modelSelect?.value || undefined;
 
   // Show thinking message
   appendChatMessage({ name: 'AI', text: '🤔 Thinking...', ts: Date.now() });
 
   try {
-    const response = await fetch('/api/ollama/chat', {
+    const response = await fetch('/api/strategy/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
