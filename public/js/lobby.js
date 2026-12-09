@@ -1,74 +1,104 @@
+// Lobby page: list open rooms, create one, resume the last game.
+
+const roomsEl = document.getElementById('rooms');
+const statusEl = document.getElementById('lobbystatus');
+
+function setStatus(text, clearAfterMs = 0) {
+  statusEl.textContent = text;
+  if (clearAfterMs) setTimeout(() => { if (statusEl.textContent === text) statusEl.textContent = ''; }, clearAfterMs);
+}
+
+function button(label, className, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = `btn btn-small ${className}`.trim();
+  b.textContent = label;
+  b.onclick = onClick;
+  return b;
+}
+
 async function listRooms() {
-  const res = await fetch('/api/lobby/list');
-  const data = await res.json();
-  const container = document.getElementById('rooms');
-  container.innerHTML = '';
-  (data.rooms || []).forEach(r => {
-    const div = document.createElement('div');
-    div.className = 'room';
-    const a = document.createElement('a');
-    a.href = `/#${r.id}`;
-    a.textContent = r.id;
-    const copy = document.createElement('button');
-    copy.textContent = 'Copy Link';
-    copy.onclick = async () => {
-      try { await navigator.clipboard.writeText(`${window.location.origin}/#${r.id}`); statusMsg(`Copied ${r.id} link`); } catch {}
-    };
-    const spectate = document.createElement('button');
-    spectate.textContent = 'Spectate';
-    spectate.onclick = () => { window.location.href = `/?spectate=1#${r.id}`; };
-    const join = document.createElement('button');
-    join.textContent = `Join${r.members ? ` (${r.members})` : ''}`;
-    join.onclick = async () => {
-      await fetch('/api/lobby/join', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ room: r.id, user: 'anon' })});
-      window.location.href = `/${'#'+r.id}`;
-    };
-    div.appendChild(a);
-    div.appendChild(copy);
-    div.appendChild(spectate);
-    div.appendChild(join);
-    container.appendChild(div);
-  });
+  let rooms = [];
+  try {
+    const res = await fetch('/api/lobby/list');
+    rooms = (await res.json()).rooms || [];
+  } catch {
+    setStatus('Could not load rooms. Try Refresh.');
+  }
+  roomsEl.replaceChildren();
+  if (!rooms.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = 'No open rooms right now. Create one and share the link.';
+    roomsEl.append(empty);
+    return;
+  }
+  for (const r of rooms) {
+    const row = document.createElement('div');
+    row.className = 'room';
+    const name = document.createElement('a');
+    name.className = 'room-name';
+    name.href = `/#${encodeURIComponent(r.id)}`;
+    name.textContent = r.id;
+    const count = document.createElement('span');
+    count.className = 'room-count';
+    count.textContent = r.members ? `${r.members} here` : 'empty';
+    const copy = button('Copy link', 'btn-ghost', async () => {
+      try {
+        await navigator.clipboard.writeText(`${location.origin}/#${r.id}`);
+        setStatus(`Copied the link to ${r.id}.`, 1800);
+      } catch {
+        setStatus('Copy failed. Long-press the room name to copy it.', 2500);
+      }
+    });
+    const watch = button('Watch', '', () => { location.href = `/?spectate=1#${encodeURIComponent(r.id)}`; });
+    const join = button('Join', 'btn-primary', async () => {
+      try {
+        await fetch('/api/lobby/join', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ room: r.id, user: window.__user || 'anon' }),
+        });
+      } catch {}
+      location.href = `/#${encodeURIComponent(r.id)}`;
+    });
+    row.append(name, count, copy, watch, join);
+    roomsEl.append(row);
+  }
 }
 
 async function createRoom() {
-  const res = await fetch('/api/lobby/create', { method: 'POST' });
-  const data = await res.json();
-  document.getElementById('lobbystatus').textContent = `Created room ${data.id}`;
-  await listRooms();
+  try {
+    const res = await fetch('/api/lobby/create', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok || !data.id) throw new Error(data.error || 'failed');
+    setStatus(`Created room ${data.id}.`, 2500);
+    await listRooms();
+  } catch {
+    setStatus('Could not create a room. Are you signed in?');
+  }
 }
 
 async function resumeLast() {
-  const res = await fetch('/api/games/recent');
-  const data = await res.json();
-  if (data.id) {
-    window.location.href = `/#${data.id}`;
-  } else {
-    const s = document.getElementById('lobbystatus');
-    s.textContent = 'No recent game to resume.';
-  }
+  try {
+    const data = await (await fetch('/api/games/recent')).json();
+    if (data.id) { location.href = `/#${encodeURIComponent(data.id)}`; return; }
+  } catch {}
+  setStatus('No recent game to resume.', 2500);
 }
-
-window.addEventListener('DOMContentLoaded', () => {
-  document.getElementById('createroom').onclick = createRoom;
-  document.getElementById('refreshrooms').onclick = listRooms;
-  listRooms();
-  showUser();
-  const container = document.querySelector('.lobby > div');
-  const btn = document.createElement('button');
-  btn.textContent = 'Resume Last Game';
-  btn.style.marginLeft = '8px';
-  btn.onclick = resumeLast;
-  container.appendChild(btn);
-  async function whoAmI() { try { const r = await fetch('/auth/whoami'); return await r.json(); } catch { return {}; } }
-  function statusMsg(s){ const el=document.getElementById('lobbystatus'); if(el){ el.textContent=s; setTimeout(()=>{ if(el.textContent===s) el.textContent=''; },1500);} }
 
 async function showUser() {
-  const info = await whoAmI();
-  const span = document.getElementById('lobbystatus');
-  if (info && info.user) {
-    const stats = info.stats ? ` — W:${info.stats.wins||0} L:${info.stats.losses||0} C:${info.stats.credits||0}` : '';
-    span.textContent = `Signed in as ${info.user}${stats}`;
-  }
+  try {
+    const info = await (await fetch('/auth/whoami')).json();
+    if (info?.user) {
+      window.__user = info.user;
+      document.getElementById('whoami').textContent = `Signed in as ${info.user}`;
+    }
+  } catch {}
 }
-});
+
+document.getElementById('createroom').onclick = createRoom;
+document.getElementById('refreshrooms').onclick = listRooms;
+document.getElementById('resumelast').onclick = resumeLast;
+showUser();
+listRooms();

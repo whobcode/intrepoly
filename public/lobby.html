@@ -1,32 +1,43 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>Monopoly Lobby</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>whoBmonopoly - Lobby</title>
     <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png" />
     <link rel="apple-touch-icon" href="/icon-180.png" />
-    <link rel="stylesheet" href="/styles.css" />
-    <style>
-      body { background: linear-gradient(135deg, #c32222, #8a1818); min-height: 100vh; display: flex; align-items: center; justify-content: center; }
-      .lobby { max-width: 720px; margin: 0 auto; background: rgba(255,255,255,0.95); padding: 32px; border-radius: 12px; box-shadow: 0 10px 40px rgba(0,0,0,0.3);}
-      .lobby h2 { color: #c32222; margin-top: 0; }
-      .room { padding: 12px; border-bottom: 1px solid #e6e8f0; display:flex; justify-content:space-between; align-items:center; }
-      .room:last-child { border-bottom: none; }
-      .lobby button { background: linear-gradient(135deg, #c32222, #8a1818); color: white; border: none; padding: 10px 16px; border-radius: 6px; cursor: pointer; font-weight: 600; transition: filter 0.2s; }
-      .lobby button:hover { filter: brightness(1.1); }
-    </style>
+    <link rel="stylesheet" href="/pages.css" />
   </head>
   <body>
-    <div class="lobby">
-      <h2>Online Lobby</h2>
-      <div style="margin-bottom: 12px;">
-        <button id="createroom">Create Room</button>
-        <button id="refreshrooms">Refresh</button>
-        <span id="lobbystatus" style="margin-left:8px; color:#555;"></span>
+    <header class="topbar">
+      <a class="brand" href="/menu.html" title="Main menu">
+        <span class="brand-mark">wB</span>
+        <span class="brand-name">whoB<b>monopoly</b></span>
+      </a>
+      <span class="spacer"></span>
+      <span class="who" id="whoami"></span>
+    </header>
+
+    <main class="page page-wide">
+      <div class="hero">
+        <h1>Lobby</h1>
+        <p>Open tables. Join one, watch one, or start your own.</p>
       </div>
-      <div id="rooms"></div>
-    </div>
+
+      <section class="card">
+        <div class="row" style="flex-wrap: wrap;">
+          <button id="createroom" class="btn btn-primary" type="button">Create room</button>
+          <button id="resumelast" class="btn" type="button">Resume last game</button>
+          <button id="refreshrooms" class="btn btn-ghost" type="button">Refresh</button>
+        </div>
+        <div id="lobbystatus" class="status"></div>
+      </section>
+
+      <section class="card">
+        <h2>Open rooms</h2>
+        <div id="rooms" class="rooms"></div>
+      </section>
+    </main>
     <script type="module" src="/js/lobby.js"></script>
   </body>
-  </html>
+</html>

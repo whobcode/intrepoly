@@ -108,6 +108,12 @@ export default {
       return handleMagicLinkVerify(request, env);
     }
 
+    // AI and video relays cost money per use, so only signed-in players may use them.
+    if ((path === '/api/strategy/chat' || path === '/api/turn/credentials' || path.startsWith('/api/sfu/'))
+        && request.method !== 'OPTIONS' && !(await signedInUser(request, env))) {
+      return json({ error: 'Sign in to use this.' }, 401);
+    }
+
     // Strategy box and @ai chat (Cloudflare Workers AI)
     if (path === '/api/strategy/models' && request.method === 'GET') {
       return json({ models: AI_TEXT_MODELS, default: DEFAULT_TEXT_MODEL });
@@ -160,14 +166,6 @@ export default {
       }
     }
 
-    // AI endpoints
-    if (path === '/api/ai/models' && request.method === 'GET') {
-      const allowed = getAllowedModels(env);
-      const def = getDefaultModel(env, allowed);
-      const byTask = getAllowedModelsByTask(env);
-      return json({ default: def, allowed, byTask });
-    }
-
     // Admin: initialize D1 schemas (executes statements one-by-one)
     if (path === '/admin/db/init' && request.method === 'POST') {
       const key = request.headers.get('x-admin-key') || '';
@@ -177,120 +175,6 @@ export default {
       await initUi(env.monopolyui);
       await initApp(env.DB);
       return json({ ok: true });
-    }
-
-    if (path === '/api/ai/chat' && request.method === 'POST') {
-      const body = await safeJson(request);
-      const allowed = getAllowedModels(env).filter(m => classifyModel(m) === 'text-generation');
-      const model = (body?.model as string) || getDefaultModel(env, allowed);
-      if (!allowed.includes(model)) {
-        return json({ error: 'Model not allowed', allowed }, 400);
-      }
-      const prompt = buildPrompt(body?.prompt, body?.gameState);
-      try {
-        const result = await env.AI.run(model, { prompt });
-        return json({ model, result });
-      } catch (e: any) {
-        return json({ error: 'AI call failed', details: e?.message ?? String(e) }, 500);
-      }
-    }
-
-    if (path === '/api/ai/suggest-move' && request.method === 'POST') {
-      const body = await safeJson(request);
-      const allowed = getAllowedModels(env).filter(m => classifyModel(m) === 'text-generation');
-      const model = (body?.model as string) || getDefaultModel(env, allowed);
-      if (!allowed.includes(model)) {
-        return json({ error: 'Model not allowed', allowed }, 400);
-      }
-      const prompt = buildPrompt(
-        'Given the Monopoly game state JSON below, propose the best next action for the current player. Respond ONLY as minified JSON: {"action":"<one of: rollDice,buyProperty,endTurn,trade,build,sell,mortgage,pay,unmortgage>","reason":"short explanation"}.',
-        body?.gameState
-      );
-      try {
-        const result = await env.AI.run(model, { prompt });
-        return json({ model, result });
-      } catch (e: any) {
-        return json({ error: 'AI call failed', details: e?.message ?? String(e) }, 500);
-      }
-    }
-
-    // Task-specific AI endpoints (minimal pass-through payloads)
-    if (path === '/api/ai/embeddings' && request.method === 'POST') {
-      const body = await safeJson(request);
-      const allowed = getAllowedModels(env).filter(m => classifyModel(m) === 'embeddings');
-      const model = (body?.model as string) || allowed[0];
-      if (!model || !allowed.includes(model)) return json({ error: 'No embeddings model allowed', allowed }, 400);
-      const text = body?.text ?? body?.texts;
-      if (!text) return json({ error: 'text or texts required' }, 400);
-      try { const result = await env.AI.run(model, { text }); return json({ model, result }); } catch (e: any) { return json({ error: 'AI call failed', details: e?.message ?? String(e) }, 500); }
-    }
-
-    if (path === '/api/ai/rerank' && request.method === 'POST') {
-      const body = await safeJson(request);
-      const allowed = getAllowedModels(env).filter(m => classifyModel(m) === 'reranker');
-      const model = (body?.model as string) || allowed[0];
-      if (!model || !allowed.includes(model)) return json({ error: 'No reranker model allowed', allowed }, 400);
-      const query = body?.query; const passages = body?.documents || body?.passages;
-      if (!query || !Array.isArray(passages)) return json({ error: 'query and documents[] required' }, 400);
-      try { const result = await env.AI.run(model, { query, passages }); return json({ model, result }); } catch (e: any) { return json({ error: 'AI call failed', details: e?.message ?? String(e) }, 500); }
-    }
-
-    if (path === '/api/ai/image' && request.method === 'POST') {
-      const body = await safeJson(request);
-      const allowed = getAllowedModels(env).filter(m => classifyModel(m) === 'image-generation');
-      const model = (body?.model as string) || allowed[0];
-      if (!model || !allowed.includes(model)) return json({ error: 'No image-generation model allowed', allowed }, 400);
-      const prompt = String(body?.prompt || ''); if (!prompt) return json({ error: 'prompt required' }, 400);
-      const params = body?.params || {};
-      try { const result = await env.AI.run(model, { prompt, ...params }); return json({ model, result }); } catch (e: any) { return json({ error: 'AI call failed', details: e?.message ?? String(e) }, 500); }
-    }
-
-    if (path === '/api/ai/tts' && request.method === 'POST') {
-      const body = await safeJson(request);
-      const allowed = getAllowedModels(env).filter(m => classifyModel(m) === 'tts');
-      const model = (body?.model as string) || allowed[0];
-      if (!model || !allowed.includes(model)) return json({ error: 'No TTS model allowed', allowed }, 400);
-      const text = String(body?.text || ''); if (!text) return json({ error: 'text required' }, 400);
-      const voice = body?.voice; const options = body?.options || {};
-      try { const result = await env.AI.run(model, { text, voice, ...options }); return json({ model, result }); } catch (e: any) { return json({ error: 'AI call failed', details: e?.message ?? String(e) }, 500); }
-    }
-
-    if (path === '/api/ai/asr' && request.method === 'POST') {
-      const body = await safeJson(request);
-      const allowed = getAllowedModels(env).filter(m => classifyModel(m) === 'asr');
-      const model = (body?.model as string) || allowed[0];
-      if (!model || !allowed.includes(model)) return json({ error: 'No ASR model allowed', allowed }, 400);
-      const audio = body?.audio || body?.audio_url || body?.url; if (!audio) return json({ error: 'audio (base64/blob) or audio_url required' }, 400);
-      try { const result = await env.AI.run(model, { audio, audio_url: body?.audio_url }); return json({ model, result }); } catch (e: any) { return json({ error: 'AI call failed', details: e?.message ?? String(e) }, 500); }
-    }
-
-    if (path === '/api/ai/i2t' && request.method === 'POST') { // image-to-text / captioning
-      const body = await safeJson(request);
-      const allowed = getAllowedModels(env).filter(m => classifyModel(m) === 'image-to-text');
-      const model = (body?.model as string) || allowed[0];
-      if (!model || !allowed.includes(model)) return json({ error: 'No image-to-text model allowed', allowed }, 400);
-      const image = body?.image || body?.image_url || body?.url; if (!image) return json({ error: 'image or image_url required' }, 400);
-      const prompt = body?.prompt; const params = body?.params || {};
-      try { const result = await env.AI.run(model, { image, image_url: body?.image_url, prompt, ...params }); return json({ model, result }); } catch (e: any) { return json({ error: 'AI call failed', details: e?.message ?? String(e) }, 500); }
-    }
-
-    if (path === '/api/ai/translate' && request.method === 'POST') {
-      const body = await safeJson(request);
-      const allowed = getAllowedModels(env).filter(m => classifyModel(m) === 'translation');
-      const model = (body?.model as string) || allowed[0];
-      if (!model || !allowed.includes(model)) return json({ error: 'No translation model allowed', allowed }, 400);
-      const text = String(body?.text || ''); if (!text) return json({ error: 'text required' }, 400);
-      const source = body?.source || body?.source_lang; const target = body?.target || body?.target_lang;
-      try { const result = await env.AI.run(model, { text, source_lang: source, target_lang: target }); return json({ model, result }); } catch (e: any) { return json({ error: 'AI call failed', details: e?.message ?? String(e) }, 500); }
-    }
-
-    if (path === '/api/ai/classify' && request.method === 'POST') {
-      const body = await safeJson(request);
-      const allowed = getAllowedModels(env).filter(m => classifyModel(m) === 'classification');
-      const model = (body?.model as string) || allowed[0];
-      if (!model || !allowed.includes(model)) return json({ error: 'No classification model allowed', allowed }, 400);
-      const text = String(body?.text || ''); if (!text) return json({ error: 'text required' }, 400);
-      try { const result = await env.AI.run(model, { text }); return json({ model, result }); } catch (e: any) { return json({ error: 'AI call failed', details: e?.message ?? String(e) }, 500); }
     }
 
     // If no API route is matched, it might be a static asset,
@@ -348,8 +232,6 @@ interface Env {
   monopolyui: D1Database;
   /** The default AI model to use. */
   DEFAULT_AI_MODEL?: string;
-  /** A comma-separated list of allowed AI models. */
-  ALLOWED_AI_MODELS?: string;
   /** The secret key for signing authentication tokens. */
   AUTH_SECRET?: string;
   /** Shared passphrase for the members' quick sign-in (Wrangler secret). */
@@ -394,61 +276,12 @@ async function safeJson(request: Request): Promise<any | undefined> {
   }
 }
 
-/**
- * Gets the list of allowed AI models from the environment.
- * @param env The environment bindings.
- * @returns An array of allowed AI model IDs.
- */
-function getAllowedModels(env: Env): string[] {
-  const raw = (env.ALLOWED_AI_MODELS || '').trim();
-  if (!raw) return [getDefaultModel(env)];
-  return raw.split(',').map(s => s.trim()).filter(Boolean);
-}
-
-/**
- * Gets the allowed AI models grouped by task.
- * @param env The environment bindings.
- * @returns A record mapping task types to arrays of model IDs.
- */
-function getAllowedModelsByTask(env: Env): Record<string, string[]> {
-  const out: Record<string, string[]> = {};
-  for (const id of getAllowedModels(env)) {
-    const task = classifyModel(id) || 'other';
-    (out[task] ||= []).push(id);
-  }
-  return out;
-}
-
-/**
- * Classifies an AI model based on its ID string.
- * @param id The ID of the model.
- * @returns The classified task type string.
- */
-function classifyModel(id: string): string {
-  const s = id.toLowerCase();
-  if (/(stable-diffusion|flux|dreamshaper)/.test(s)) return 'image-generation';
-  if (/(llava|i2t|image-to-text|uform-gen2|detr-resnet)/.test(s)) return 'image-to-text';
-  if (/(whisper|asr|nova-3)/.test(s)) return 'asr';
-  if (/(aura-1|melotts|tts)/.test(s)) return 'tts';
-  if (/(bge-|embedding|embeddinggemma)/.test(s)) return 'embeddings';
-  if (/(reranker)/.test(s)) return 'reranker';
-  if (/(m2m100|translate)/.test(s)) return 'translation';
-  if (/(distilbert-sst|resnet-50)/.test(s)) return 'classification';
-  // Text-generation families
-  if (/(llama|mistral|gemma|qwen|deepseek|openchat|starling|hermes|sqlcoder|phi-2|tinyllama|gpt-oss)/.test(s)) return 'text-generation';
-  return 'other';
-}
-
-/**
- * Gets the default AI model to use.
- * @param env The environment bindings.
- * @param allowed An optional array of allowed models to pick from.
- * @returns The ID of the default model.
- */
-function getDefaultModel(env: Env, allowed?: string[]): string {
-  const fallback = env.DEFAULT_AI_MODEL || DEFAULT_TEXT_MODEL;
-  if (!allowed || allowed.length === 0) return fallback;
-  return allowed.includes(fallback) ? fallback : allowed[0];
+/** The signed-in username from the SESSION cookie, or null. */
+async function signedInUser(request: Request, env: Env): Promise<string | null> {
+  const token = getCookie(request, 'SESSION');
+  if (!token || !env.AUTH_SECRET) return null;
+  const sess = await verifySession(env.AUTH_SECRET, token);
+  return sess?.sub || null;
 }
 
 /**

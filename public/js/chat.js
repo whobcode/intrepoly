@@ -45,11 +45,10 @@ async function askAI(prompt) {
       })
     });
 
+    const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
+      throw new Error(data.error || `HTTP ${response.status}`);
     }
-
-    const data = await response.json();
 
     if (data.success && data.response) {
       // Remove "Thinking..." and show actual response
