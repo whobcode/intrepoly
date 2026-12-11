@@ -47,6 +47,14 @@ function shuffle(array: any[]) {
  * The main Game Durable Object class.
  * This class manages the state and logic for a single game of Monopoly.
  */
+/** Someone on video: viewers use sessionId + track names to pull the feed from the media server. */
+interface VideoPublisher {
+  peerId: string;
+  playerId: number;
+  sessionId: string;
+  tracks: string[];
+}
+
 export class Game implements DurableObject {
   state: DurableObjectState;
   env: Env;
@@ -55,7 +63,8 @@ export class Game implements DurableObject {
   playerIds: Map<WebSocket, number> = new Map();
   /** Signed-in username for each socket, read from the session cookie at connect time. */
   socketUsers: Map<WebSocket, string | undefined> = new Map();
-  videoActivePlayerIds: Set<number> = new Set();
+  /** Connections with a camera or mic on, and where the media server has their tracks. */
+  videoPublishers: Map<WebSocket, VideoPublisher> = new Map();
 
   /**
    * Creates a new Game instance.
@@ -246,13 +255,16 @@ export class Game implements DurableObject {
               message.payload?.playerCount,
               message.payload?.isHost
             );
+            // Let a player who just sat down know who is already on video
+            if (this.playerIds.has(ws)) this.sendVideoPeers(ws);
         } else {
           const playerId = this.playerIds.get(ws);
           if (playerId === undefined) {
             ws.send(JSON.stringify({ error: 'Player not joined.' }));
             return;
           }
-          await this.dispatchAction(playerId, message);
+          if (message.action?.startsWith('video-')) this.handleVideo(ws, playerId, message);
+          else await this.dispatchAction(playerId, message);
         }
 
       } catch (err) {
@@ -266,12 +278,9 @@ export class Game implements DurableObject {
       if (playerId !== undefined) {
           // Handle player disconnect logic if needed (e.g., mark as inactive)
           console.log(`Player ${playerId} disconnected.`);
-          // Clean up video state if they had video active
-          if (this.videoActivePlayerIds.has(playerId)) {
-            this.handleVideoStopped(playerId);
-          }
           this.playerIds.delete(ws);
       }
+      this.dropVideo(ws);
       this.socketUsers.delete(ws);
       this.sessions = this.sessions.filter((session) => session !== ws);
     };
@@ -534,33 +543,6 @@ export class Game implements DurableObject {
       case 'declineToBuyProperty':
         if (isTurn) await this.declineToBuyProperty(actorId);
         break;
-      // WebRTC Video Chat signaling
-      case 'video-ready':
-        this.handleVideoReady(playerId);
-        return;
-      case 'video-stopped':
-        this.handleVideoStopped(playerId);
-        return;
-      case 'webrtc-offer':
-        this.relayWebRTCMessage('WEBRTC_OFFER', playerId, message.payload);
-        return;
-      case 'webrtc-answer':
-        this.relayWebRTCMessage('WEBRTC_ANSWER', playerId, message.payload);
-        return;
-      case 'webrtc-ice':
-        this.relayWebRTCMessage('WEBRTC_ICE', playerId, message.payload);
-        return;
-      // Cloudflare SFU (Calls) video: tell the other players which tracks to pull.
-      case 'sfu-tracks-published':
-      case 'sfu-session-closed': {
-        const from = gs.players.find(p => p.id === playerId);
-        if (!from) return;
-        this.broadcastToOthers({
-          type: message.action === 'sfu-tracks-published' ? 'SFU_TRACKS_PUBLISHED' : 'SFU_SESSION_CLOSED',
-          payload: { ...(message.payload || {}), playerId: from.id, playerName: from.name },
-        }, playerId);
-        return;
-      }
       default:
         console.log(`Unknown action: ${message.action}`);
     }
@@ -569,125 +551,56 @@ export class Game implements DurableObject {
   }
 
   /**
-   * Handles when a player signals they're ready for video chat.
-   * @param playerId The ID of the player who is ready.
+   * Video chat. Media goes through Cloudflare's media server; the table only keeps track of
+   * who is sending and passes that on. Keyed by connection, so one account on two devices works.
    */
-  handleVideoReady(playerId: number) {
-    if (!this.gameState) return;
-    const player = this.gameState.players.find(p => p.id === playerId);
-    if (!player) return;
-
-    // First, send the new player a list of existing video participants
-    // so they can initiate connections to them
-    const existingVideoPeers = Array.from(this.videoActivePlayerIds)
-      .filter(id => id !== playerId)
-      .map(id => {
-        const p = this.gameState!.players.find(pp => pp.id === id);
-        return p ? { playerId: p.id, playerName: p.name } : null;
-      })
-      .filter(Boolean);
-
-    // Send existing peers to the new player
-    const newPlayerWs = Array.from(this.playerIds.entries())
-      .find(([, pid]) => pid === playerId)?.[0];
-
-    if (newPlayerWs && newPlayerWs.readyState === WebSocket.OPEN && existingVideoPeers.length > 0) {
-      try {
-        newPlayerWs.send(JSON.stringify({
-          type: 'EXISTING_VIDEO_PEERS',
-          payload: { peers: existingVideoPeers }
-        }));
-      } catch (err) {
-        console.error('Error sending existing peers:', err);
-      }
-    }
-
-    // Add this player to the video-active set
-    this.videoActivePlayerIds.add(playerId);
-
-    // Broadcast to all other players that this player joined video
-    this.broadcastToOthers({
-      type: 'PEER_JOINED',
-      payload: {
-        playerId: player.id,
-        playerName: player.name
-      }
-    }, playerId);
-  }
-
-  /**
-   * Handles when a player stops their video chat.
-   * @param playerId The ID of the player who stopped.
-   */
-  handleVideoStopped(playerId: number) {
-    if (!this.gameState) return;
-    const player = this.gameState.players.find(p => p.id === playerId);
-    if (!player) return;
-
-    // Remove from video-active set
-    this.videoActivePlayerIds.delete(playerId);
-
-    // Broadcast to all other players that this player left video
-    this.broadcastToOthers({
-      type: 'PEER_LEFT',
-      payload: {
-        playerId: player.id,
-        playerName: player.name
-      }
-    }, playerId);
-  }
-
-  /**
-   * Relays WebRTC signaling messages between peers.
-   * @param type The type of WebRTC message.
-   * @param fromPlayerId The ID of the sender.
-   * @param payload The message payload.
-   */
-  relayWebRTCMessage(type: string, fromPlayerId: number, payload: any) {
-    if (!this.gameState) return;
-    const fromPlayer = this.gameState.players.find(p => p.id === fromPlayerId);
-    if (!fromPlayer) return;
-
-    const targetPlayerId = payload?.targetPlayerId;
-    const targetWs = Array.from(this.playerIds.entries())
-      .find(([, pid]) => pid === targetPlayerId)?.[0];
-
-    if (targetWs && targetWs.readyState === WebSocket.OPEN) {
-      try {
-        targetWs.send(JSON.stringify({
-          type,
-          payload: {
-            ...payload,
-            // Sender identity is set last so a client cannot claim to be someone else.
-            fromPlayerId: fromPlayer.id,
-            fromPlayerName: fromPlayer.name,
-          }
-        }));
-      } catch (err) {
-        console.error('Error relaying WebRTC message:', err);
-      }
+  private handleVideo(ws: WebSocket, playerId: number, message: WebSocketMessage) {
+    if (message.action === 'video-join') {
+      this.sendVideoPeers(ws);
+    } else if (message.action === 'video-leave') {
+      this.dropVideo(ws);
+    } else if (message.action === 'video-publish') {
+      const sessionId = String(message.payload?.sessionId || '');
+      const sent: unknown[] = Array.isArray(message.payload?.tracks) ? message.payload.tracks : [];
+      const tracks = ['camera', 'mic'].filter((t) => sent.includes(t));
+      if (!/^[\w-]{8,128}$/.test(sessionId) || !tracks.length) return;
+      const publisher = { peerId: this.videoPublishers.get(ws)?.peerId ?? crypto.randomUUID(), playerId, sessionId, tracks };
+      this.videoPublishers.set(ws, publisher);
+      this.sendToSeated({ type: 'VIDEO_PEER_ON', payload: this.videoPeer(publisher) }, ws);
+      // Anyone who started at the same moment may have missed us, or we them.
+      this.sendVideoPeers(ws);
     }
   }
 
-  /**
-   * Broadcasts a message to all players except the excluded one.
-   * @param message The message to broadcast.
-   * @param excludePlayerId Player ID to exclude from broadcast.
-   */
-  broadcastToOthers(message: any, excludePlayerId: number) {
-    const serializedMessage = JSON.stringify(message);
-    this.sessions.forEach((session) => {
+  private videoPeer(v: VideoPublisher) {
+    const name = this.gameState?.players.find(p => p.id === v.playerId)?.name || 'Player';
+    return { peerId: v.peerId, name, sessionId: v.sessionId, tracks: v.tracks };
+  }
+
+  /** Sends one connection the full list of everyone else on video. */
+  private sendVideoPeers(ws: WebSocket) {
+    const peers = [...this.videoPublishers].filter(([other]) => other !== ws).map(([, v]) => this.videoPeer(v));
+    try {
+      ws.send(JSON.stringify({ type: 'VIDEO_PEERS', payload: { peers } }));
+    } catch {}
+  }
+
+  private dropVideo(ws: WebSocket) {
+    const publisher = this.videoPublishers.get(ws);
+    if (!publisher) return;
+    this.videoPublishers.delete(ws);
+    this.sendToSeated({ type: 'VIDEO_PEER_OFF', payload: { peerId: publisher.peerId } }, ws);
+  }
+
+  /** Sends a message to every seated player's connection except one. */
+  private sendToSeated(message: any, except: WebSocket) {
+    const text = JSON.stringify(message);
+    for (const session of this.sessions) {
+      if (session === except || !this.playerIds.has(session)) continue;
       try {
-        if (session.readyState === WebSocket.OPEN) {
-          const sessionPlayerId = this.playerIds.get(session);
-          if (sessionPlayerId !== excludePlayerId) {
-            session.send(serializedMessage);
-          }
-        }
-      } catch (err) {
-        console.error('Error broadcasting message to session:', err);
-      }
-    });
+        session.send(text);
+      } catch {}
+    }
   }
 
   /**

@@ -1,1127 +1,453 @@
-// WebRTC Video Chat Manager for Monopoly
+// Table video chat, through Cloudflare's Realtime media server (the "SFU").
+//
+// Each player has up to two connections to it: one that sends their camera and mic, and one
+// that receives everyone else's. The game socket only carries who has a camera on:
+//   we send   video-join, video-publish { sessionId, tracks }, video-leave
+//   we hear   VIDEO_PEERS { peers } (full list), VIDEO_PEER_ON { peer }, VIDEO_PEER_OFF { peerId }
 
-import { getWebSocket, send } from './api.js';
-import { state } from './state.js';
+import { send } from './api.js';
 
-// Video chat state
+// Tiles are small, so a modest picture keeps 8-player tables smooth.
+const CAMERA = { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 20, max: 30 }, facingMode: 'user' };
+const MIC = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+const MAX_VIDEO_BITRATE = 600_000;
+const CONNECT_TIMEOUT_MS = 15_000;
+const MAX_PULL_TRIES = 5;
+const MAX_RECONNECTS = 3;
+
+let run = 0;              // bumped on every start/stop, so work left over from an earlier call can tell it is stale
+let active = false;       // in the video chat (starting counts)
+let reconnects = 0;
+let notice = '';          // shown under the Video heading while in the chat
 let localStream = null;
 let screenStream = null;
-let peerConnections = new Map(); // playerId -> RTCPeerConnection
-let isVideoActive = false;
-let isMicMuted = false;
-let isVideoMuted = false;
-let currentQuality = 'hd';
+let publisher = null;     // { pc, sessionId, videoSender }
+let receiver = null;      // { pc, sessionId }
+let receiveQueue = Promise.resolve(); // the media server allows one change at a time per connection
+const peers = new Map();  // peerId -> { peerId, name, sessionId, tracks, have:Set, mids:[], stream, tries }
 
-// SFU (Selective Forwarding Unit) state for multi-party video
-let sfuMode = true; // Enable SFU mode by default for better scalability
-let sfuSession = null; // { sessionId, peerConnection }
-let sfuLocalTracks = new Map(); // trackName -> { trackId, mid }
-let sfuRemoteTracks = new Map(); // trackId -> { playerId, playerName, trackName }
+const $ = (id) => document.getElementById(id);
 
-// Video quality presets optimized for Monopoly game
-const VIDEO_QUALITY = {
-  sd: { width: 640, height: 480, frameRate: 15, bitrate: 300000 },
-  hd: { width: 1280, height: 720, frameRate: 24, bitrate: 800000 },
-  fhd: { width: 1920, height: 1080, frameRate: 30, bitrate: 2000000 }
-};
+// ---------- Media server ----------
 
-// ICE servers configuration - will be populated with TURN credentials
-let ICE_SERVERS = {
-  iceServers: [
-    { urls: 'stun:stun.cloudflare.com:3478' },
-    { urls: 'stun:stun.l.google.com:19302' }
-  ],
-  iceCandidatePoolSize: 10
-};
-
-// Cache for TURN credentials
-let turnCredentialsCache = null;
-let turnCredentialsFetchTime = 0;
-const TURN_CACHE_TTL = 60 * 60 * 1000; // 1 hour cache
-
-/**
- * Fetches TURN server credentials from the backend.
- * Credentials are cached for 1 hour to avoid excessive API calls.
- * @returns {Promise<Object>} ICE servers configuration
- */
-async function fetchTurnCredentials() {
-  const now = Date.now();
-
-  // Return cached credentials if still valid
-  if (turnCredentialsCache && (now - turnCredentialsFetchTime) < TURN_CACHE_TTL) {
-    console.log('Using cached TURN credentials');
-    return turnCredentialsCache;
-  }
-
-  try {
-    console.log('Fetching fresh TURN credentials...');
-    const response = await fetch('/api/turn/credentials', {
-      method: 'GET',
-      credentials: 'include'
-    });
-
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-
-    const data = await response.json();
-
-    if (data.iceServers && data.iceServers.length > 0) {
-      // Update the ICE servers configuration
-      ICE_SERVERS = {
-        iceServers: data.iceServers,
-        iceCandidatePoolSize: 10
-      };
-
-      // Cache the result
-      turnCredentialsCache = ICE_SERVERS;
-      turnCredentialsFetchTime = now;
-
-      console.log('TURN credentials fetched successfully:', data.provider || 'unknown');
-      if (data.fallback) {
-        console.warn('Using fallback STUN-only configuration');
-      }
-    }
-
-    return ICE_SERVERS;
-  } catch (error) {
-    console.error('Failed to fetch TURN credentials:', error);
-    console.log('Using default STUN servers');
-    return ICE_SERVERS;
-  }
-}
-
-// ============================================
-// SFU (Serverless Forwarding Unit) Functions
-// ============================================
-
-/**
- * Creates a new SFU session with Cloudflare Realtime.
- * @returns {Promise<{sessionId: string, peerConnection: RTCPeerConnection}>}
- */
-async function createSfuSession() {
-  console.log('Creating SFU session...');
-
-  // Create a new RTCPeerConnection for the SFU
-  const pc = new RTCPeerConnection(ICE_SERVERS);
-
-  // Create initial offer
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-
-  // Send to backend to create session
-  const response = await fetch('/api/sfu/session/new', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
-    body: JSON.stringify({
-      sessionDescription: {
-        type: 'offer',
-        sdp: pc.localDescription.sdp
-      }
-    })
+async function sfu(path, method, body) {
+  const res = await fetch(`/api/sfu/session/${path}`, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
   });
-
-  if (!response.ok) {
-    const error = await response.json();
-    throw new Error(error.error || 'Failed to create SFU session');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.errorCode) {
+    throw new Error(data.details?.errorDescription || data.errorDescription || data.error || `HTTP ${res.status}`);
   }
-
-  const data = await response.json();
-
-  // Set remote description from SFU
-  if (data.sessionDescription) {
-    await pc.setRemoteDescription(new RTCSessionDescription(data.sessionDescription));
-  }
-
-  sfuSession = {
-    sessionId: data.sessionId,
-    peerConnection: pc
-  };
-
-  console.log('SFU session created:', data.sessionId);
-  return sfuSession;
-}
-
-/**
- * Publishes local tracks to the SFU.
- * @param {MediaStream} stream - The local media stream to publish
- */
-async function publishTracksToSfu(stream) {
-  if (!sfuSession) {
-    throw new Error('No SFU session');
-  }
-
-  const pc = sfuSession.peerConnection;
-  const tracks = [];
-
-  // Add tracks to peer connection
-  stream.getTracks().forEach((track, index) => {
-    const sender = pc.addTrack(track, stream);
-    const trackName = `${state.playerId}-${track.kind}-${index}`;
-    tracks.push({
-      location: 'local',
-      trackName: trackName,
-      mid: sender.mid
-    });
-  });
-
-  // Create new offer with tracks
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-
-  // Push tracks to SFU
-  const response = await fetch(`/api/sfu/session/${sfuSession.sessionId}/tracks/new`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
-    body: JSON.stringify({
-      sessionDescription: {
-        type: 'offer',
-        sdp: pc.localDescription.sdp
-      },
-      tracks: tracks
-    })
-  });
-
-  if (!response.ok) {
-    const error = await response.json();
-    throw new Error(error.error || 'Failed to publish tracks');
-  }
-
-  const data = await response.json();
-
-  // Set remote description
-  if (data.sessionDescription) {
-    await pc.setRemoteDescription(new RTCSessionDescription(data.sessionDescription));
-  }
-
-  // Save track info
-  if (data.tracks) {
-    data.tracks.forEach(track => {
-      sfuLocalTracks.set(track.trackName, {
-        trackId: track.trackId,
-        mid: track.mid
-      });
-    });
-  }
-
-  console.log('Tracks published to SFU:', sfuLocalTracks.size);
-
-  // Notify other players about our tracks
-  send('sfu-tracks-published', {
-    playerId: state.playerId,
-    playerName: state.playerName,
-    sessionId: sfuSession.sessionId,
-    tracks: Array.from(sfuLocalTracks.entries()).map(([name, info]) => ({
-      trackName: name,
-      trackId: info.trackId
-    }))
-  });
-
   return data;
 }
 
-/**
- * Subscribes to remote tracks from another player via SFU.
- * @param {string} sessionId - The remote player's session ID
- * @param {Array} tracks - Array of track info to subscribe to
- */
-async function subscribeToSfuTracks(sessionId, tracks) {
-  if (!sfuSession) {
-    console.warn('No SFU session, cannot subscribe');
-    return;
-  }
+async function newConnection() {
+  let iceServers = [];
+  try {
+    const res = await fetch('/api/turn/credentials');
+    if (res.ok) iceServers = [].concat((await res.json()).iceServers || []);
+  } catch {}
+  if (!iceServers.length) iceServers = [{ urls: 'stun:stun.cloudflare.com:3478' }];
+  return new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle' });
+}
 
-  const pc = sfuSession.peerConnection;
+/** Waits for network candidates to be gathered, but not for long: slow ones aren't needed. */
+function gathered(pc, ms = 1500) {
+  if (pc.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise((done) => {
+    const timer = setTimeout(done, ms);
+    pc.addEventListener('icegatheringstatechange', () => {
+      if (pc.iceGatheringState === 'complete') { clearTimeout(timer); done(); }
+    });
+  });
+}
 
-  // Add transceivers for receiving tracks
-  const remoteTracks = tracks.map(track => ({
-    location: 'remote',
-    sessionId: sessionId,
-    trackName: track.trackName
+function connected(pc) {
+  if (pc.connectionState === 'connected') return Promise.resolve();
+  return new Promise((ok, fail) => {
+    const timer = setTimeout(() => fail(new Error('The video connection timed out.')), CONNECT_TIMEOUT_MS);
+    pc.addEventListener('connectionstatechange', () => {
+      if (pc.connectionState === 'connected') { clearTimeout(timer); ok(); }
+      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        clearTimeout(timer);
+        fail(new Error('The video connection failed.'));
+      }
+    });
+  });
+}
+
+const description = (pc) => ({ type: pc.localDescription.type, sdp: pc.localDescription.sdp });
+
+/** Sends our camera and mic to the media server, then tells the table where to find them. */
+async function publish(stream, mine) {
+  const pc = await newConnection();
+  if (mine !== run) return pc.close();
+  publisher = { pc, sessionId: null, videoSender: null };
+
+  const transceivers = stream.getTracks().map((track) => pc.addTransceiver(track, {
+    direction: 'sendonly',
+    ...(track.kind === 'video' ? { sendEncodings: [{ maxBitrate: MAX_VIDEO_BITRATE }] } : {}),
   }));
+  await pc.setLocalDescription(await pc.createOffer());
+  await gathered(pc);
 
-  // Request tracks from SFU
-  const response = await fetch(`/api/sfu/session/${sfuSession.sessionId}/tracks/new`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
-    body: JSON.stringify({
-      tracks: remoteTracks
-    })
+  const { sessionId } = await sfu('new', 'POST');
+  const tracks = transceivers.map((t) => ({
+    location: 'local',
+    mid: t.mid,
+    trackName: t.sender.track.kind === 'video' ? 'camera' : 'mic',
+  }));
+  const data = await sfu(`${sessionId}/tracks/new`, 'POST', { sessionDescription: description(pc), tracks });
+  const bad = (data.tracks || []).find((t) => t.errorCode);
+  if (bad) throw new Error(bad.errorDescription || bad.errorCode);
+  if (mine !== run) return;
+  await pc.setRemoteDescription(data.sessionDescription);
+  await connected(pc);
+  if (mine !== run) return;
+
+  publisher.sessionId = sessionId;
+  publisher.videoSender = transceivers.find((t) => t.sender.track?.kind === 'video')?.sender || null;
+  pc.addEventListener('connectionstatechange', () => {
+    if (pc.connectionState === 'failed' && mine === run) reconnect();
   });
+  send('video-publish', { sessionId, tracks: tracks.map((t) => t.trackName) });
+}
 
-  if (!response.ok) {
-    const error = await response.json();
-    console.error('Failed to subscribe to tracks:', error);
+function pull(peer) {
+  const mine = run;
+  receiveQueue = receiveQueue.then(() => pullNow(peer, mine)).catch((err) => {
+    console.warn(`Video: couldn't get ${peer.name}'s feed yet:`, err?.message || err);
+    retryPull(peer, mine);
+  });
+}
+
+function retryPull(peer, mine) {
+  if (mine !== run || peers.get(peer.peerId) !== peer) return;
+  if (++peer.tries >= MAX_PULL_TRIES) {
+    if (!peer.have.size) { notice = `Couldn't load ${peer.name}'s video. Leave and join again to retry.`; updateUi(); }
     return;
   }
+  setTimeout(() => { if (mine === run && peers.get(peer.peerId) === peer) pull(peer); }, 1000 * peer.tries);
+}
 
-  const data = await response.json();
+async function pullNow(peer, mine) {
+  const stale = () => mine !== run || peers.get(peer.peerId) !== peer;
+  const wanted = peer.tracks.filter((t) => !peer.have.has(t));
+  if (stale() || !wanted.length) return;
 
-  // Renegotiate if needed
+  if (!receiver) {
+    const pc = await newConnection();
+    const { sessionId } = await sfu('new', 'POST');
+    if (stale()) return pc.close();
+    receiver = { pc, sessionId };
+    pc.addEventListener('connectionstatechange', () => {
+      if (pc.connectionState === 'failed' && receiver?.pc === pc) { dropReceiver(); pullEveryone(); }
+    });
+  }
+  const { pc, sessionId } = receiver;
+
+  const data = await sfu(`${sessionId}/tracks/new`, 'POST', {
+    tracks: wanted.map((trackName) => ({ location: 'remote', sessionId: peer.sessionId, trackName })),
+  });
   if (data.requiresImmediateRenegotiation) {
-    await renegotiateSfuSession();
+    try {
+      await pc.setRemoteDescription(data.sessionDescription);
+      await pc.setLocalDescription(await pc.createAnswer());
+      await gathered(pc);
+      await sfu(`${sessionId}/renegotiate`, 'PUT', { sessionDescription: description(pc) });
+    } catch (err) {
+      // Half-finished setup can't be resumed: start the receiving side over.
+      if (receiver?.pc === pc) { dropReceiver(); pullEveryone(peer); }
+      throw err;
+    }
   }
 
-  console.log('Subscribed to remote tracks');
-}
-
-/**
- * Renegotiates the SFU session (for adding/removing tracks).
- */
-async function renegotiateSfuSession() {
-  if (!sfuSession) return;
-
-  const pc = sfuSession.peerConnection;
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-
-  const response = await fetch(`/api/sfu/session/${sfuSession.sessionId}/renegotiate`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
-    body: JSON.stringify({
-      sessionDescription: {
-        type: 'offer',
-        sdp: pc.localDescription.sdp
-      }
-    })
-  });
-
-  if (!response.ok) {
-    console.error('Renegotiation failed');
+  const arrived = (data.tracks || []).map((t, i) => ({ ...t, trackName: t.trackName || wanted[i] })).filter((t) => t.mid && !t.errorCode);
+  if (stale()) {
+    if (mine === run && arrived.length) closeMids(sessionId, arrived.map((t) => t.mid));
     return;
   }
-
-  const data = await response.json();
-
-  if (data.sessionDescription) {
-    await pc.setRemoteDescription(new RTCSessionDescription(data.sessionDescription));
+  for (const t of arrived) {
+    const track = pc.getTransceivers().find((x) => x.mid === t.mid)?.receiver.track;
+    if (!track) continue;
+    peer.stream.addTrack(track);
+    peer.have.add(t.trackName);
+    peer.mids.push(t.mid);
   }
+  if (peer.have.size) showPeer(peer);
+  // A camera that is still connecting isn't available yet; ask again shortly.
+  if (peer.have.size < peer.tracks.length) retryPull(peer, mine);
 }
 
-/**
- * Closes the SFU session and cleans up.
- */
-async function closeSfuSession() {
-  if (!sfuSession) return;
-
-  // Close all tracks
-  if (sfuLocalTracks.size > 0) {
-    const trackNames = Array.from(sfuLocalTracks.keys());
-    try {
-      await fetch(`/api/sfu/session/${sfuSession.sessionId}/tracks/close`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          tracks: trackNames.map(name => ({ trackName: name })),
-          force: true
-        })
-      });
-    } catch (e) {
-      console.error('Error closing tracks:', e);
-    }
-  }
-
-  // Close peer connection
-  sfuSession.peerConnection.close();
-
-  // Notify others
-  send('sfu-session-closed', {
-    playerId: state.playerId,
-    sessionId: sfuSession.sessionId
-  });
-
-  sfuSession = null;
-  sfuLocalTracks.clear();
-  sfuRemoteTracks.clear();
-
-  console.log('SFU session closed');
+function closeMids(sessionId, mids) {
+  receiveQueue = receiveQueue
+    .then(() => sfu(`${sessionId}/tracks/close`, 'PUT', { tracks: mids.map((mid) => ({ mid })), force: true }))
+    .catch(() => {});
 }
 
-// Initialize video chat
-export function initVideoChat() {
-  console.log('Initializing video chat...');
-  setupEventListeners();
+function forgetMedia(peer) {
+  peer.stream = new MediaStream();
+  peer.have.clear();
+  peer.mids = [];
+  removeTiles(peer.peerId);
 }
 
-// Setup event listeners for video controls
-function setupEventListeners() {
-  const toggleVideoBtn = document.getElementById('toggle-video-btn');
-  const toggleAudioBtn = document.getElementById('toggle-audio-btn');
-  const toggleCameraBtn = document.getElementById('toggle-camera-btn');
-  const shareScreenBtn = document.getElementById('share-screen-btn');
-  const leaveVideoBtn = document.getElementById('leave-video-btn');
-  const sidebarJoinBtn = document.getElementById('sidebar-join-video-btn');
-
-  if (toggleVideoBtn) {
-    toggleVideoBtn.addEventListener('click', toggleVideo);
-  }
-  if (toggleAudioBtn) {
-    toggleAudioBtn.addEventListener('click', toggleAudio);
-  }
-  if (toggleCameraBtn) {
-    toggleCameraBtn.addEventListener('click', toggleCamera);
-  }
-  if (shareScreenBtn) {
-    shareScreenBtn.addEventListener('click', toggleScreenShare);
-  }
-  if (leaveVideoBtn) {
-    leaveVideoBtn.addEventListener('click', leaveVideo);
-  }
-  // Sidebar video join button
-  if (sidebarJoinBtn) {
-    sidebarJoinBtn.addEventListener('click', toggleVideo);
-  }
+function dropReceiver() {
+  receiver?.pc.close();
+  receiver = null;
+  for (const peer of peers.values()) forgetMedia(peer);
 }
 
-// Toggle video on/off
+function pullEveryone(except) {
+  for (const peer of peers.values()) if (peer !== except) pull(peer);
+}
+
+// ---------- Who is on video ----------
+
+/** Handles VIDEO_* messages from the game socket. */
+export function handleVideoMessage({ type, payload }) {
+  if (type === 'VIDEO_PEERS') {
+    const current = new Set(payload.peers.map((p) => p.peerId));
+    for (const id of [...peers.keys()]) if (!current.has(id)) removePeer(id);
+    payload.peers.forEach(addPeer);
+  } else if (type === 'VIDEO_PEER_ON') {
+    addPeer(payload);
+  } else if (type === 'VIDEO_PEER_OFF') {
+    removePeer(payload.peerId);
+  }
+  updateUi();
+}
+
+function addPeer({ peerId, name, sessionId, tracks }) {
+  if (peers.get(peerId)?.sessionId === sessionId) return;
+  removePeer(peerId);
+  const peer = { peerId, name, sessionId, tracks, have: new Set(), mids: [], stream: new MediaStream(), tries: 0 };
+  peers.set(peerId, peer);
+  if (active) pull(peer);
+}
+
+function removePeer(peerId) {
+  const peer = peers.get(peerId);
+  if (!peer) return;
+  peers.delete(peerId);
+  removeTiles(peerId);
+  if (receiver && peer.mids.length) closeMids(receiver.sessionId, peer.mids);
+}
+
+// ---------- Joining and leaving ----------
+
+export function isVideoChatActive() {
+  return active;
+}
+
 export async function toggleVideo() {
-  if (!isVideoActive) {
-    await startVideo();
-  } else {
-    stopVideo();
-  }
+  if (active) stopVideo();
+  else await startVideo();
 }
 
-// Start video chat
+/** Camera and mic if possible, otherwise whichever one works. Null means watch only. */
+async function getMedia() {
+  for (const want of [{ video: CAMERA, audio: MIC }, { video: CAMERA }, { audio: MIC }]) {
+    try {
+      return await navigator.mediaDevices.getUserMedia(want);
+    } catch (err) {
+      console.warn('Video: could not open', Object.keys(want).join(' + '), err);
+      if (err?.name === 'NotAllowedError') {
+        notice = "Your camera is blocked, so you're only watching. Allow it in your browser's site settings to be seen.";
+        return null;
+      }
+    }
+  }
+  notice = "No camera or mic found, so you're only watching.";
+  return null;
+}
+
 async function startVideo() {
+  const mine = ++run;
+  active = true;
+  reconnects = 0;
+  notice = 'Starting your camera…';
+  updateUi();
+
+  const stream = await getMedia();
+  if (mine !== run) { stream?.getTracks().forEach((t) => t.stop()); return; }
+  localStream = stream;
+  if (stream) {
+    showTile('local', 'You', stream, true);
+    notice = 'Connecting…';
+  }
+  updateUi();
+  await connectAll(mine);
+}
+
+async function connectAll(mine) {
+  send('video-join'); // the reply lists everyone who already has a camera on
+  for (const peer of peers.values()) { peer.tries = 0; pull(peer); }
+  if (!localStream) return;
   try {
-    // Fetch TURN credentials before starting (for better NAT traversal)
-    await fetchTurnCredentials();
-
-    const quality = VIDEO_QUALITY[currentQuality] || VIDEO_QUALITY.hd;
-    const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
-    const effectiveQuality = isMobile ? VIDEO_QUALITY.sd : quality;
-
-    // Request user media
-    localStream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        width: { ideal: effectiveQuality.width },
-        height: { ideal: effectiveQuality.height },
-        frameRate: { ideal: effectiveQuality.frameRate },
-        facingMode: 'user'
-      },
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true
-      }
-    });
-
-    // Add local video to UI
-    addLocalVideo(localStream);
-    isVideoActive = true;
-
-    // Use SFU mode for better scalability (2-8 players)
-    if (sfuMode) {
-      try {
-        // Create SFU session
-        await createSfuSession();
-
-        // Publish our tracks to the SFU
-        await publishTracksToSfu(localStream);
-
-        // Setup track event handler for receiving remote streams
-        sfuSession.peerConnection.ontrack = (event) => {
-          console.log('Received track from SFU:', event.track.kind);
-          // The track info will be matched with player info from WebSocket messages
-          handleSfuRemoteTrack(event);
-        };
-
-        console.log('SFU video chat started successfully');
-      } catch (sfuError) {
-        console.error('SFU mode failed, falling back to P2P:', sfuError);
-        sfuMode = false;
-        // Fall through to P2P mode
-      }
-    }
-
-    // P2P fallback or if SFU mode is disabled
-    if (!sfuMode) {
-      // Notify server that we're ready for video (P2P mode)
-      send('video-ready', { playerId: state.playerId });
-      console.log('P2P video chat started successfully');
-    }
-
-    // Update UI
-    updateVideoControls();
-    showVideoPanel();
-
-  } catch (error) {
-    console.error('Error starting video:', error);
-    alert('Could not access camera/microphone: ' + error.message);
+    await publish(localStream, mine);
+    if (mine === run) notice = '';
+  } catch (err) {
+    if (mine !== run) return;
+    console.error('Video: could not send your camera:', err);
+    publisher?.pc.close();
+    publisher = null;
+    notice = `Others can't see you: ${err?.message || 'the connection failed.'} Leave and join again to retry.`;
   }
+  updateUi();
 }
 
-/**
- * Handles incoming remote tracks from the SFU.
- * @param {RTCTrackEvent} event - The track event from the peer connection
- */
-function handleSfuRemoteTrack(event) {
-  const track = event.track;
-  const streams = event.streams;
-
-  // Get or create a MediaStream for this remote player
-  // The player info will be matched via WebSocket messages
-  if (streams && streams.length > 0) {
-    const remoteStream = streams[0];
-    const streamId = remoteStream.id;
-
-    // Check if we already have video for this stream
-    let videoWrapper = document.querySelector(`[data-stream-id="${streamId}"]`);
-
-    if (!videoWrapper) {
-      // Create placeholder - will be updated when we get player info via WebSocket
-      videoWrapper = document.createElement('div');
-      videoWrapper.className = 'video-wrapper';
-      videoWrapper.id = `video-sfu-${streamId}`;
-      videoWrapper.dataset.streamId = streamId;
-
-      const video = document.createElement('video');
-      video.autoplay = true;
-      video.playsInline = true;
-      video.srcObject = remoteStream;
-
-      const label = document.createElement('div');
-      label.className = 'video-label';
-      label.textContent = 'Connecting...';
-
-      videoWrapper.appendChild(video);
-      videoWrapper.appendChild(label);
-
-      const videoGrid = document.getElementById('video-grid');
-      if (videoGrid) {
-        videoGrid.appendChild(videoWrapper);
-      }
-
-      // Also add to sidebar
-      addSfuRemoteToSidebar(streamId, remoteStream, 'Connecting...');
-    }
-  }
+function closeConnections() {
+  publisher?.pc.close();
+  publisher = null;
+  dropReceiver();
+  receiveQueue = Promise.resolve();
 }
 
-/**
- * Adds a remote SFU stream to the sidebar video grid.
- */
-function addSfuRemoteToSidebar(streamId, stream, playerName) {
-  const sidebarGrid = document.getElementById('sidebar-video-grid');
-  if (!sidebarGrid) return;
-
-  let thumbWrapper = document.getElementById(`sidebar-video-sfu-${streamId}`);
-  if (thumbWrapper) return;
-
-  thumbWrapper = document.createElement('div');
-  thumbWrapper.className = 'sidebar-video-thumb';
-  thumbWrapper.id = `sidebar-video-sfu-${streamId}`;
-  thumbWrapper.style.cssText = 'position:relative; border-radius:4px; overflow:hidden; background:#1a1a1a;';
-
-  const video = document.createElement('video');
-  video.autoplay = true;
-  video.playsInline = true;
-  video.srcObject = stream;
-  video.style.cssText = 'width:100%; height:60px; object-fit:cover;';
-
-  const label = document.createElement('div');
-  label.className = 'sidebar-video-label';
-  label.style.cssText = 'position:absolute; bottom:0; left:0; right:0; background:rgba(0,0,0,0.6); color:#fff; font-size:9px; padding:2px 4px; text-align:center;';
-  label.textContent = playerName;
-
-  thumbWrapper.appendChild(video);
-  thumbWrapper.appendChild(label);
-  sidebarGrid.appendChild(thumbWrapper);
+function reconnect() {
+  if (!active || reconnects++ >= MAX_RECONNECTS) {
+    notice = 'The video connection dropped. Leave and join again.';
+    updateUi();
+    return;
+  }
+  const mine = ++run;
+  notice = 'Reconnecting…';
+  updateUi();
+  closeConnections();
+  connectAll(mine);
 }
 
-// Stop video chat
-async function stopVideo() {
-  if (localStream) {
-    localStream.getTracks().forEach(track => track.stop());
-    localStream = null;
-  }
-
-  if (screenStream) {
-    screenStream.getTracks().forEach(track => track.stop());
-    screenStream = null;
-  }
-
-  // Remove local video from both grids
-  const localVideo = document.getElementById('video-local');
-  if (localVideo) localVideo.remove();
-  const sidebarLocalVideo = document.getElementById('sidebar-video-local');
-  if (sidebarLocalVideo) sidebarLocalVideo.remove();
-
-  // Close SFU session if in SFU mode
-  if (sfuSession) {
-    await closeSfuSession();
-
-    // Remove all SFU remote videos
-    document.querySelectorAll('[id^="video-sfu-"]').forEach(el => el.remove());
-    document.querySelectorAll('[id^="sidebar-video-sfu-"]').forEach(el => el.remove());
-  }
-
-  // Close all peer connections and remove sidebar videos (P2P mode)
-  peerConnections.forEach((pc, playerId) => {
-    pc.close();
-    const sidebarRemote = document.getElementById(`sidebar-video-${playerId}`);
-    if (sidebarRemote) sidebarRemote.remove();
-  });
-  peerConnections.clear();
-
-  isVideoActive = false;
-
-  // Notify server (for P2P cleanup)
-  send('video-stopped', { playerId: state.playerId });
-
-  // Update UI
-  updateVideoControls();
-  hideVideoPanel();
-
-  // Update sidebar button
-  const sidebarBtn = document.getElementById('sidebar-join-video-btn');
-  if (sidebarBtn) sidebarBtn.textContent = 'Join';
-
-  console.log('Video chat stopped');
+function stopVideo() {
+  run++;
+  active = false;
+  notice = '';
+  send('video-leave');
+  closeConnections();
+  for (const stream of [localStream, screenStream]) stream?.getTracks().forEach((t) => t.stop());
+  localStream = screenStream = null;
+  removeTiles('local');
+  updateUi();
 }
 
-// Toggle audio mute
-function toggleAudio() {
-  if (!localStream) return;
+// ---------- Mic, camera, screen ----------
 
-  const audioTrack = localStream.getAudioTracks()[0];
-  if (audioTrack) {
-    audioTrack.enabled = !audioTrack.enabled;
-    isMicMuted = !audioTrack.enabled;
-    updateVideoControls();
-  }
+const micTrack = () => localStream?.getAudioTracks()[0];
+const cameraTrack = () => localStream?.getVideoTracks()[0];
+
+function toggleTrack(track) {
+  if (track) track.enabled = !track.enabled;
+  updateUi();
 }
 
-// Toggle camera on/off
-function toggleCamera() {
-  if (!localStream) return;
-
-  const videoTrack = localStream.getVideoTracks()[0];
-  if (videoTrack) {
-    videoTrack.enabled = !videoTrack.enabled;
-    isVideoMuted = !videoTrack.enabled;
-    updateVideoControls();
-  }
-}
-
-// Toggle screen share
 async function toggleScreenShare() {
-  if (!screenStream) {
-    await startScreenShare();
-  } else {
-    stopScreenShare();
-  }
-}
-
-// Start screen sharing
-async function startScreenShare() {
+  if (screenStream) return stopScreenShare();
+  const sender = publisher?.videoSender;
+  if (!sender) return;
   try {
-    screenStream = await navigator.mediaDevices.getDisplayMedia({
-      video: {
-        cursor: 'always',
-        displaySurface: 'monitor'
-      },
-      audio: false
-    });
-
-    const videoTrack = screenStream.getVideoTracks()[0];
-
-    // Replace video track in all peer connections
-    peerConnections.forEach((pc) => {
-      const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
-      if (sender) {
-        sender.replaceTrack(videoTrack);
-      }
-    });
-
-    // Update local video
-    const localVideo = document.querySelector('#video-local video');
-    if (localVideo) {
-      localVideo.srcObject = screenStream;
-    }
-
-    // When screen sharing stops
-    videoTrack.onended = () => {
-      stopScreenShare();
-    };
-
-    updateVideoControls();
-    console.log('Screen sharing started');
-  } catch (error) {
-    console.error('Error starting screen share:', error);
-    if (error.name !== 'NotAllowedError') {
-      alert('Could not start screen sharing: ' + error.message);
-    }
+    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+    if (publisher?.videoSender !== sender) { stream.getTracks().forEach((t) => t.stop()); return; }
+    screenStream = stream;
+    const track = stream.getVideoTracks()[0];
+    track.onended = stopScreenShare;
+    await sender.replaceTrack(track);
+    showTile('local', 'You', stream, true);
+  } catch (err) {
+    if (err?.name !== 'NotAllowedError') alert(`Could not share your screen: ${err?.message || err}`);
   }
+  updateUi();
 }
 
-// Stop screen sharing
 function stopScreenShare() {
   if (!screenStream) return;
-
-  screenStream.getTracks().forEach(track => track.stop());
+  screenStream.getTracks().forEach((t) => t.stop());
   screenStream = null;
+  publisher?.videoSender?.replaceTrack(cameraTrack() || null).catch(() => {});
+  if (localStream) showTile('local', 'You', localStream, true);
+  updateUi();
+}
 
-  // Restore camera in peer connections
-  if (localStream) {
-    const videoTrack = localStream.getVideoTracks()[0];
+// ---------- Screen ----------
 
-    peerConnections.forEach((pc) => {
-      const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
-      if (sender) {
-        sender.replaceTrack(videoTrack);
-      }
-    });
+function showPeer(peer) {
+  showTile(peer.peerId, peer.name, peer.stream, false);
+}
 
-    // Update local video
-    const localVideo = document.querySelector('#video-local video');
-    if (localVideo) {
-      localVideo.srcObject = localStream;
-    }
+/** One tile in the floating panel and one under the log. Only the first plays sound. */
+function showTile(id, name, stream, muted) {
+  putTile($('video-grid'), `video-${id}`, 'video-wrapper', 'video-label', name, stream, muted);
+  putTile($('sidebar-video-grid'), `sidebar-video-${id}`, 'sidebar-video-thumb', 'sidebar-video-label', name, stream, true);
+}
+
+function putTile(grid, id, className, labelClass, name, stream, muted) {
+  if (!grid) return;
+  let tile = $(id);
+  if (!tile) {
+    tile = document.createElement('div');
+    tile.id = id;
+    tile.className = className;
+    const video = document.createElement('video');
+    video.autoplay = true;
+    video.playsInline = true;
+    const label = document.createElement('div');
+    label.className = labelClass;
+    tile.append(video, label);
+    grid.append(tile);
   }
-
-  updateVideoControls();
-  console.log('Screen sharing stopped');
-}
-
-// Leave video chat
-function leaveVideo() {
-  stopVideo();
-}
-
-// Handle incoming WebRTC signaling messages
-export async function handleWebRTCMessage(message) {
-  switch (message.type) {
-    // SFU mode messages
-    case 'SFU_TRACKS_PUBLISHED':
-      await handleSfuTracksPublished(message.payload);
-      break;
-    case 'SFU_SESSION_CLOSED':
-      handleSfuSessionClosed(message.payload);
-      break;
-
-    // P2P mode messages
-    case 'PEER_JOINED':
-      await handlePeerJoined(message.payload);
-      break;
-    case 'PEER_LEFT':
-      handlePeerLeft(message.payload);
-      break;
-    case 'EXISTING_VIDEO_PEERS':
-      // When we join, we receive a list of existing video participants
-      // We should create connections to each of them (they will also connect to us)
-      await handleExistingPeers(message.payload);
-      break;
-    case 'WEBRTC_OFFER':
-      await handleOffer(message.payload);
-      break;
-    case 'WEBRTC_ANSWER':
-      await handleAnswer(message.payload);
-      break;
-    case 'WEBRTC_ICE':
-      await handleIceCandidate(message.payload);
-      break;
-  }
-}
-
-/**
- * Handles notification that another player published tracks to the SFU.
- * @param {Object} payload - Contains playerId, playerName, sessionId, tracks
- */
-async function handleSfuTracksPublished(payload) {
-  const { playerId, playerName, sessionId, tracks } = payload;
-
-  // Don't subscribe to our own tracks
-  if (playerId === state.playerId) return;
-
-  console.log(`Player ${playerName} published ${tracks.length} tracks to SFU`);
-
-  // Store track info for labeling videos later
-  tracks.forEach(track => {
-    sfuRemoteTracks.set(track.trackId, {
-      playerId,
-      playerName,
-      trackName: track.trackName
-    });
+  const video = tile.querySelector('video');
+  video.muted = muted;
+  tile.lastElementChild.textContent = name;
+  if (video.srcObject !== stream) video.srcObject = stream;
+  video.play().catch((err) => {
+    // Browsers may refuse sound until the player touches the page.
+    if (err?.name === 'NotAllowedError') document.addEventListener('click', () => video.play().catch(() => {}), { once: true });
   });
-
-  // Subscribe to their tracks if we have an active session
-  if (sfuSession && isVideoActive) {
-    await subscribeToSfuTracks(sessionId, tracks);
-  }
 }
 
-/**
- * Handles notification that another player closed their SFU session.
- * @param {Object} payload - Contains playerId, sessionId
- */
-function handleSfuSessionClosed(payload) {
-  const { playerId, sessionId } = payload;
-
-  console.log(`Player ${playerId} closed SFU session`);
-
-  // Remove their remote tracks from our tracking
-  for (const [trackId, info] of sfuRemoteTracks.entries()) {
-    if (info.playerId === playerId) {
-      sfuRemoteTracks.delete(trackId);
-    }
-  }
-
-  // Remove their video elements
-  document.querySelectorAll(`[data-player-id="${playerId}"]`).forEach(el => el.remove());
+function removeTiles(id) {
+  $(`video-${id}`)?.remove();
+  $(`sidebar-video-${id}`)?.remove();
 }
 
-// Handle list of existing video peers when we join
-async function handleExistingPeers(payload) {
-  const { peers } = payload;
-  if (!Array.isArray(peers) || !localStream || !isVideoActive) return;
-
-  console.log(`Received ${peers.length} existing video peers`);
-
-  // Connect to each existing peer
-  for (const peer of peers) {
-    if (peer && peer.playerId !== state.playerId) {
-      console.log(`Connecting to existing peer: ${peer.playerName} (${peer.playerId})`);
-      await createPeerConnection(peer.playerId, peer.playerName, true);
-    }
-  }
+function hintText() {
+  if (active) return notice || (peers.size ? '' : 'Nobody else is on video yet.');
+  const names = [...peers.values()].map((p) => p.name);
+  if (!names.length) return '';
+  const who = names.length > 2 ? `${names.length} players` : names.join(' and ');
+  return `${who} ${names.length > 1 ? 'are' : 'is'} on video. Press Join to see them.`;
 }
 
-// Handle peer joined
-async function handlePeerJoined(payload) {
-  const { playerId, playerName } = payload;
+function updateUi() {
+  const panel = $('video-panel');
+  if (panel) panel.style.display = active ? 'block' : 'none';
 
-  // Don't connect to ourselves
-  if (playerId === state.playerId) return;
+  const hint = $('video-hint');
+  if (hint) { hint.textContent = hintText(); hint.hidden = !hint.textContent; }
 
-  console.log(`Peer joined: ${playerName} (${playerId})`);
+  const join = $('sidebar-join-video-btn');
+  if (join) join.textContent = active ? 'Leave' : 'Join';
 
-  // If we have video active, create offer
-  if (localStream && isVideoActive) {
-    await createPeerConnection(playerId, playerName, true);
-  }
-}
-
-// Handle peer left
-function handlePeerLeft(payload) {
-  const { playerId, playerName } = payload;
-
-  console.log(`Peer left: ${playerName} (${playerId})`);
-
-  // Close peer connection
-  const pc = peerConnections.get(playerId);
-  if (pc) {
-    pc.close();
-    peerConnections.delete(playerId);
-  }
-
-  // Remove video element
-  const videoElement = document.getElementById(`video-${playerId}`);
-  if (videoElement) {
-    videoElement.remove();
-  }
-}
-
-// Create peer connection
-async function createPeerConnection(playerId, playerName, createOffer = false) {
-  if (peerConnections.has(playerId)) {
-    console.log(`Peer connection already exists for ${playerId}`);
-    return peerConnections.get(playerId);
-  }
-
-  const pc = new RTCPeerConnection(ICE_SERVERS);
-
-  // Add local tracks
-  if (localStream) {
-    const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
-
-    localStream.getTracks().forEach(track => {
-      const sender = pc.addTrack(track, localStream);
-
-      // Apply bandwidth limitations on mobile
-      if (isMobile && track.kind === 'video') {
-        const parameters = sender.getParameters();
-        if (!parameters.encodings) {
-          parameters.encodings = [{}];
-        }
-        parameters.encodings[0].maxBitrate = 500000;
-        sender.setParameters(parameters).catch(err =>
-          console.error('Failed to set parameters:', err)
-        );
-      }
-    });
-  }
-
-  // Handle ICE candidates
-  pc.onicecandidate = (event) => {
-    if (event.candidate) {
-      send('webrtc-ice', {
-        targetPlayerId: playerId,
-        candidate: event.candidate
-      });
-    }
+  const set = (id, text, enabled, style) => {
+    const b = $(id);
+    if (!b) return;
+    b.textContent = text;
+    b.disabled = !enabled;
+    b.className = `btn-video ${style}`.trim();
   };
-
-  // Handle remote stream
-  pc.ontrack = (event) => {
-    console.log(`Received remote track from ${playerName}`);
-    const remoteStream = event.streams[0];
-    addRemoteVideo(playerId, playerName, remoteStream);
-  };
-
-  // Handle connection state changes
-  pc.onconnectionstatechange = () => {
-    console.log(`Connection state with ${playerName}: ${pc.connectionState}`);
-    if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
-      handlePeerLeft({ playerId, playerName });
-    }
-  };
-
-  peerConnections.set(playerId, pc);
-
-  // Create offer if we're the initiator
-  if (createOffer) {
-    try {
-      const offer = await pc.createOffer({
-        offerToReceiveAudio: true,
-        offerToReceiveVideo: true
-      });
-      await pc.setLocalDescription(offer);
-
-      send('webrtc-offer', {
-        targetPlayerId: playerId,
-        offer: offer
-      });
-    } catch (error) {
-      console.error('Error creating offer:', error);
-    }
-  }
-
-  return pc;
+  const mic = micTrack();
+  const camera = cameraTrack();
+  set('toggle-video-btn', active ? 'Leave video' : 'Join video', true, active ? 'active' : '');
+  set('toggle-audio-btn', mic && !mic.enabled ? 'Unmute mic' : 'Mute mic', !!mic, mic && !mic.enabled ? 'danger' : '');
+  set('toggle-camera-btn', camera && !camera.enabled ? 'Camera on' : 'Camera off', !!camera, camera && !camera.enabled ? 'danger' : '');
+  set('share-screen-btn', screenStream ? 'Stop sharing' : 'Share screen', !!publisher?.videoSender, screenStream ? 'active' : '');
 }
 
-// Handle offer
-async function handleOffer(payload) {
-  const { fromPlayerId, fromPlayerName, offer } = payload;
-
-  console.log(`Received offer from ${fromPlayerName}`);
-
-  const pc = await createPeerConnection(fromPlayerId, fromPlayerName, false);
-
-  try {
-    await pc.setRemoteDescription(new RTCSessionDescription(offer));
-    const answer = await pc.createAnswer();
-    await pc.setLocalDescription(answer);
-
-    send('webrtc-answer', {
-      targetPlayerId: fromPlayerId,
-      answer: answer
-    });
-  } catch (error) {
-    console.error('Error handling offer:', error);
-  }
-}
-
-// Handle answer
-async function handleAnswer(payload) {
-  const { fromPlayerId, fromPlayerName, answer } = payload;
-
-  console.log(`Received answer from ${fromPlayerName}`);
-
-  const pc = peerConnections.get(fromPlayerId);
-  if (pc) {
-    try {
-      await pc.setRemoteDescription(new RTCSessionDescription(answer));
-    } catch (error) {
-      console.error('Error handling answer:', error);
-    }
-  }
-}
-
-// Handle ICE candidate
-async function handleIceCandidate(payload) {
-  const { fromPlayerId, candidate } = payload;
-
-  const pc = peerConnections.get(fromPlayerId);
-  if (pc) {
-    try {
-      await pc.addIceCandidate(new RTCIceCandidate(candidate));
-    } catch (error) {
-      console.error('Error adding ICE candidate:', error);
-    }
-  }
-}
-
-// Add local video to UI
-function addLocalVideo(stream) {
-  // Add to main video grid
-  const videoGrid = document.getElementById('video-grid');
-  if (videoGrid) {
-    const videoWrapper = document.createElement('div');
-    videoWrapper.className = 'video-wrapper';
-    videoWrapper.id = 'video-local';
-
-    const video = document.createElement('video');
-    video.autoplay = true;
-    video.muted = true; // Mute local audio to prevent feedback
-    video.playsInline = true;
-    video.srcObject = stream;
-
-    const label = document.createElement('div');
-    label.className = 'video-label';
-    label.textContent = 'You';
-
-    videoWrapper.appendChild(video);
-    videoWrapper.appendChild(label);
-    videoGrid.appendChild(videoWrapper);
-  }
-
-  // Also add to sidebar video grid
-  const sidebarGrid = document.getElementById('sidebar-video-grid');
-  if (sidebarGrid) {
-    const thumbWrapper = document.createElement('div');
-    thumbWrapper.className = 'sidebar-video-thumb';
-    thumbWrapper.id = 'sidebar-video-local';
-    thumbWrapper.style.cssText = 'position:relative; border-radius:4px; overflow:hidden; background:#1a1a1a;';
-
-    const video = document.createElement('video');
-    video.autoplay = true;
-    video.muted = true;
-    video.playsInline = true;
-    video.srcObject = stream;
-    video.style.cssText = 'width:100%; height:60px; object-fit:cover;';
-
-    const label = document.createElement('div');
-    label.style.cssText = 'position:absolute; bottom:0; left:0; right:0; background:rgba(0,0,0,0.6); color:#fff; font-size:9px; padding:2px 4px; text-align:center;';
-    label.textContent = 'You';
-
-    thumbWrapper.appendChild(video);
-    thumbWrapper.appendChild(label);
-    sidebarGrid.appendChild(thumbWrapper);
-  }
-
-  // Update sidebar button
-  const sidebarBtn = document.getElementById('sidebar-join-video-btn');
-  if (sidebarBtn) sidebarBtn.textContent = 'Leave';
-}
-
-// Add remote video to UI
-function addRemoteVideo(playerId, playerName, stream) {
-  // Add to main video grid
-  const videoGrid = document.getElementById('video-grid');
-  if (videoGrid) {
-    // Remove existing video if any
-    let videoWrapper = document.getElementById(`video-${playerId}`);
-    if (videoWrapper) {
-      videoWrapper.remove();
-    }
-
-    videoWrapper = document.createElement('div');
-    videoWrapper.className = 'video-wrapper';
-    videoWrapper.id = `video-${playerId}`;
-
-    const video = document.createElement('video');
-    video.autoplay = true;
-    video.playsInline = true;
-    video.srcObject = stream;
-
-    const label = document.createElement('div');
-    label.className = 'video-label';
-    label.textContent = playerName;
-
-    videoWrapper.appendChild(video);
-    videoWrapper.appendChild(label);
-    videoGrid.appendChild(videoWrapper);
-  }
-
-  // Also add to sidebar video grid
-  const sidebarGrid = document.getElementById('sidebar-video-grid');
-  if (sidebarGrid) {
-    let thumbWrapper = document.getElementById(`sidebar-video-${playerId}`);
-    if (thumbWrapper) thumbWrapper.remove();
-
-    thumbWrapper = document.createElement('div');
-    thumbWrapper.className = 'sidebar-video-thumb';
-    thumbWrapper.id = `sidebar-video-${playerId}`;
-    thumbWrapper.style.cssText = 'position:relative; border-radius:4px; overflow:hidden; background:#1a1a1a;';
-
-    const video = document.createElement('video');
-    video.autoplay = true;
-    video.playsInline = true;
-    video.srcObject = stream;
-    video.style.cssText = 'width:100%; height:60px; object-fit:cover;';
-
-    const label = document.createElement('div');
-    label.style.cssText = 'position:absolute; bottom:0; left:0; right:0; background:rgba(0,0,0,0.6); color:#fff; font-size:9px; padding:2px 4px; text-align:center;';
-    label.textContent = playerName;
-
-    thumbWrapper.appendChild(video);
-    thumbWrapper.appendChild(label);
-    sidebarGrid.appendChild(thumbWrapper);
-  }
-}
-
-// Update video control buttons
-function updateVideoControls() {
-  const toggleVideoBtn = document.getElementById('toggle-video-btn');
-  const toggleAudioBtn = document.getElementById('toggle-audio-btn');
-  const toggleCameraBtn = document.getElementById('toggle-camera-btn');
-  const shareScreenBtn = document.getElementById('share-screen-btn');
-
-  if (toggleVideoBtn) {
-    toggleVideoBtn.textContent = isVideoActive ? 'Leave Video' : 'Join Video';
-    toggleVideoBtn.className = isVideoActive ? 'btn-video active' : 'btn-video';
-  }
-
-  if (toggleAudioBtn) {
-    toggleAudioBtn.textContent = isMicMuted ? 'Unmute Mic' : 'Mute Mic';
-    toggleAudioBtn.disabled = !isVideoActive;
-    toggleAudioBtn.className = isMicMuted ? 'btn-video danger' : 'btn-video';
-  }
-
-  if (toggleCameraBtn) {
-    toggleCameraBtn.textContent = isVideoMuted ? 'Turn On Camera' : 'Turn Off Camera';
-    toggleCameraBtn.disabled = !isVideoActive;
-    toggleCameraBtn.className = isVideoMuted ? 'btn-video danger' : 'btn-video';
-  }
-
-  if (shareScreenBtn) {
-    shareScreenBtn.textContent = screenStream ? 'Stop Sharing' : 'Share Screen';
-    shareScreenBtn.disabled = !isVideoActive;
-    shareScreenBtn.className = screenStream ? 'btn-video active' : 'btn-video';
-  }
-}
-
-// Show video panel
-function showVideoPanel() {
-  const videoPanel = document.getElementById('video-panel');
-  if (videoPanel) {
-    videoPanel.style.display = 'flex';
-  }
-}
-
-// Hide video panel (only hide when no videos)
-function hideVideoPanel() {
-  const videoGrid = document.getElementById('video-grid');
-  if (videoGrid && videoGrid.children.length === 0) {
-    const videoPanel = document.getElementById('video-panel');
-    if (videoPanel) {
-      videoPanel.style.display = 'none';
-    }
-  }
-}
-
-// Export state getters
-export function isVideoChatActive() {
-  return isVideoActive;
-}
-
-export function getActivePeers() {
-  return Array.from(peerConnections.keys());
+export function initVideoChat() {
+  const on = (id, fn) => $(id)?.addEventListener('click', fn);
+  on('sidebar-join-video-btn', toggleVideo);
+  on('toggle-video-btn', toggleVideo);
+  on('toggle-audio-btn', () => toggleTrack(micTrack()));
+  on('toggle-camera-btn', () => toggleTrack(cameraTrack()));
+  on('share-screen-btn', toggleScreenShare);
 }

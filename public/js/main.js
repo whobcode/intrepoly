@@ -8,7 +8,7 @@ import { initChatUI } from './chat.js';
 import { renderDice } from './dice.js';
 import { rollDice, buyProperty } from './actions.js';
 import { whoAmI, login, logout } from './auth.js';
-import { initVideoChat, handleWebRTCMessage } from './video-chat.js';
+import { initVideoChat, handleVideoMessage } from './video-chat.js';
 import { initBoardLogoCycling } from './board-logo.js';
 import { initStartGame } from './start-game.js';
 
@@ -113,13 +113,6 @@ function onState(gameState) {
   updateGameStats(gameState);
   // cache
   window.__state.lastGameState = gameState;
-
-  // Handle WebRTC messages
-  if (gameState.type && (gameState.type.startsWith('PEER_') ||
-                         gameState.type.startsWith('WEBRTC_') ||
-                         gameState.type === 'EXISTING_VIDEO_PEERS')) {
-    handleWebRTCMessage(gameState);
-  }
 
   // Live trade UI updates if modal open
   const tradeModal = document.getElementById('trademodal');
@@ -276,7 +269,7 @@ async function startGame() {
   window.__isHost = isHost;
 
   const id = gameIdFromHash();
-  const ws = connect(id, { onWelcome, onState, onError, onClose, onOpen });
+  const ws = connect(id, { onWelcome, onState, onVideo: handleVideoMessage, onError, onClose, onOpen });
   setWebSocket(ws);
   // Show the board/controls immediately after clicking Start
   showGame();

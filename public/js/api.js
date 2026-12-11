@@ -56,7 +56,7 @@ function getWsOrigin() {
   return window.location.origin.replace(/^http/, 'ws');
 }
 
-export function connect(gameId, { onWelcome, onState, onError, onClose, onOpen } = {}) {
+export function connect(gameId, { onWelcome, onState, onVideo, onError, onClose, onOpen } = {}) {
   const wsBase = getWsOrigin();
   const wsUrl = `${wsBase}/api/game/${gameId}/websocket`;
   const ws = new WebSocket(wsUrl);
@@ -87,13 +87,8 @@ export function connect(gameId, { onWelcome, onState, onError, onClose, onOpen }
         } catch {}
       } else if (message.type === 'CHAT_MESSAGE') {
         appendChatMessage(message.payload);
-      } else if (message.type === 'SFU_TRACKS_PUBLISHED' || message.type === 'SFU_SESSION_CLOSED' ||
-                 message.type === 'PEER_JOINED' || message.type === 'PEER_LEFT' ||
-                 message.type === 'EXISTING_VIDEO_PEERS' ||
-                 message.type === 'WEBRTC_OFFER' || message.type === 'WEBRTC_ANSWER' ||
-                 message.type === 'WEBRTC_ICE') {
-        // WebRTC signaling messages - pass entire message
-        onState && onState(message);
+      } else if (message.type?.startsWith('VIDEO_')) {
+        onVideo && onVideo(message);
       } else if (message.error) {
         onError && onError(message.error);
       }

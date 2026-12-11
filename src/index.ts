@@ -1492,7 +1492,8 @@ async function handleTurnCredentials(request: Request, env: Env): Promise<Respon
 
     // Return the iceServers configuration
     return new Response(JSON.stringify({
-      iceServers: turnData.iceServers || [
+      // Cloudflare returns a single object here; browsers want a list.
+      iceServers: turnData.iceServers ? [].concat(turnData.iceServers) : [
         {
           urls: [
             'stun:stun.cloudflare.com:3478',
@@ -1560,15 +1561,10 @@ async function handleSfuNewSession(request: Request, env: Env): Promise<Response
   }
 
   try {
-    const body = await safeJson(request);
-
+    // No request body: sending one makes the media server expect an SDP offer in it.
     const sfuResponse = await fetch(`${SFU_API_BASE}/${env.SFU_APP_ID}/sessions/new`, {
       method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${env.SFU_API_TOKEN}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(body || {})
+      headers: { 'Authorization': `Bearer ${env.SFU_API_TOKEN}` }
     });
 
     const data = await sfuResponse.json();
