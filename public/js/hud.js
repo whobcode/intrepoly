@@ -34,6 +34,9 @@ export function updateMoneybar(gameState) {
     tag.textContent = isMe ? 'You' : p.isHuman === false ? 'AI' : '';
     tag.classList.toggle('me', isMe);
     tag.hidden = !tag.textContent;
+    const token = card.querySelector('.pc-token');
+    token.classList.toggle('mine', isMe);
+    token.title = isMe ? 'Change your color' : '';
 
     const owned = gameState.squares ? gameState.squares.filter(s => s.ownerId === p.id) : [];
     const sub = card.querySelector('.pc-sub');

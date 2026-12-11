@@ -9,6 +9,14 @@ type RentMode = 'double-railroad' | 'utility-ten-times';
 /** Delay between automatic AI moves, so humans can follow what happened. */
 const AI_STEP_DELAY_MS = 1500;
 const MAX_NAME_LENGTH = 24;
+/** How long a player has to answer a trade. The game waits, so this can't be open-ended. */
+const TRADE_ANSWER_MS = 60_000;
+const JAIL_CARD_VALUE = 50;
+/** Token colors handed out when a player hasn't picked one, or someone already has it. */
+const TOKEN_COLORS = ['Red', 'Blue', 'Green', 'Orange', 'Purple', 'Aqua', 'Fuchsia', 'Yellow',
+  'Lime', 'Teal', 'Maroon', 'Navy', 'Olive', 'Silver', 'Gray', 'Black'];
+
+const sameColor = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 /** Strips characters that could break out of HTML and caps the length. */
 function sanitizeName(raw: unknown): string {
@@ -121,7 +129,7 @@ export class Game implements DurableObject {
 
   /**
    * Single alarm drives everything that happens without a human click:
-   * closing auctions, AI turns, and skipping a bankrupt player's turn.
+   * closing auctions, trade answers, AI turns, and skipping a bankrupt player's turn.
    */
   async alarm() {
     if (!this.gameState) await this.initialize();
@@ -129,9 +137,10 @@ export class Game implements DurableObject {
     if (!gs) return;
 
     await this.checkAuctionDeadline();
+    await this.checkTrade();
 
     const current = gs.players[gs.currentPlayerId];
-    if (gs.status !== 'finished' && !gs.auction && current) {
+    if (gs.status !== 'finished' && !gs.auction && !gs.trade && current) {
       if (current.bankrupt) {
         await this.nextTurn();
       } else if (!current.isHuman && this.sessions.length > 0) {
@@ -152,6 +161,9 @@ export class Game implements DurableObject {
     let when: number | undefined;
     if (gs.auction && gs.turnState === 'AuctionInProgress') {
       when = gs.auction.endTime;
+    } else if (gs.trade) {
+      const answering = gs.players.find(p => p.id === gs.trade!.recipientId);
+      when = answering?.isHuman ? gs.trade.expiresAt ?? Date.now() : Date.now() + AI_STEP_DELAY_MS;
     } else if (gs.status !== 'finished' && this.sessions.length > 0) {
       const current = gs.players[gs.currentPlayerId];
       if (current && (current.bankrupt || !current.isHuman)) when = Date.now() + AI_STEP_DELAY_MS;
@@ -314,6 +326,7 @@ export class Game implements DurableObject {
       (user && p.user === user) || (!user && clientId && !p.user && p.clientId === clientId));
     if (existing) {
       this.playerIds.set(ws, existing.id);
+      if (color) this.claimColor(existing, color);
       ws.send(JSON.stringify({ type: 'WELCOME', payload: { id: existing.id } }));
       // Everyone's seated/watching counts just changed
       await this.updateAndBroadcast();
@@ -335,7 +348,7 @@ export class Game implements DurableObject {
 
       const others = this.gameState.players.filter(p => p.id !== aiToReplace.id);
       aiToReplace.name = this.uniqueName(name || user || `Player ${aiToReplace.id + 1}`, others);
-      aiToReplace.color = color || aiToReplace.color;
+      if (color) this.claimColor(aiToReplace, color);
       aiToReplace.isHuman = true;
       aiToReplace.user = user;
       aiToReplace.clientId = user ? undefined : clientId;
@@ -358,7 +371,7 @@ export class Game implements DurableObject {
     const newPlayer: Player = {
         id: this.gameState.players.length,
         name: this.uniqueName(name || user || `Player ${this.gameState.players.length + 1}`),
-        color: color || 'blue',
+        color: this.freeColor(),
         money: 1500,
         position: 0,
         inJail: false,
@@ -372,6 +385,7 @@ export class Game implements DurableObject {
     };
 
     this.gameState.players.push(newPlayer);
+    if (color) this.claimColor(newPlayer, color);
     this.playerIds.set(ws, newPlayer.id);
 
     ws.send(JSON.stringify({ type: 'WELCOME', payload: { id: newPlayer.id } }));
@@ -388,6 +402,21 @@ export class Game implements DurableObject {
     }
 
     await this.updateAndBroadcast();
+  }
+
+  /** A token color nobody at the table has. */
+  private freeColor(): string {
+    const players = this.gameState?.players || [];
+    return TOKEN_COLORS.find(c => !players.some(p => sameColor(p.color, c))) || 'Gray';
+  }
+
+  /** Gives a player the color they asked for. An AI gives its color up; another person keeps theirs. */
+  private claimColor(player: Player, color: string) {
+    if (!this.gameState || sameColor(player.color, color)) return;
+    const holder = this.gameState.players.find(p => p !== player && sameColor(p.color, color));
+    if (holder?.isHuman) return;
+    if (holder) holder.color = this.freeColor();
+    player.color = color;
   }
 
   /**
@@ -469,17 +498,19 @@ export class Game implements DurableObject {
     const actorId = localMode && isHostSocket && current?.isLocal ? gs.currentPlayerId : playerId;
     const actor = gs.players.find(p => p.id === actorId);
     const isTurn = gs.currentPlayerId === actorId && !!actor && !actor.bankrupt;
+    // The turn waits for an answer to a trade offer.
+    const canMoveOn = isTurn && !gs.trade;
 
     switch (message.action) {
       case 'rollDice':
-        if (isTurn) await this.rollDice(actorId);
+        if (canMoveOn) await this.rollDice(actorId);
         break;
       case 'buyProperty':
         if (isTurn) await this.buyProperty(actorId);
         break;
       case 'endTurn':
         // Allow ending turn at any stage (except during active auction)
-        if (isTurn && !gs.auction) {
+        if (canMoveOn && !gs.auction) {
           gs.turnState = 'ended';
           await this.nextTurn();
         }
@@ -505,6 +536,11 @@ export class Game implements DurableObject {
       case 'ping':
         // no-op heartbeat
         return;
+      case 'set-color': {
+        const color = sanitizeColor(message.payload?.color);
+        if (actor && color) this.claimColor(actor, color);
+        break;
+      }
       case 'addLocalPlayers':
         if (isHostSocket) await this.addLocalPlayers(Math.min(Math.max(0, Number(message.payload?.count) || 0), 8));
         break;
@@ -524,8 +560,18 @@ export class Game implements DurableObject {
       case 'unmortgage':
         if (isTurn) await this.unmortgage(actorId, message.payload?.squareId);
         break;
-      case 'proposeTrade':
-        await this.proposeTrade(actorId, message.payload);
+      case 'proposeTrade': {
+        const problem = this.proposeTrade(actorId, message.payload);
+        if (problem) {
+          this.sendToPlayer(playerId, { type: 'TRADE_PROBLEM', payload: { message: problem } });
+          return;
+        }
+        break;
+      }
+      case 'withdrawTrade':
+        if (gs.trade?.initiatorId === actorId) {
+          this.closeTrade('withdrawn', `${actor?.name} withdrew the trade offer.`);
+        }
         break;
       case 'acceptTrade':
         await this.acceptTrade(actorId);
@@ -535,13 +581,13 @@ export class Game implements DurableObject {
         break;
       case 'startAuction':
         // Only the player on turn can send the property they landed on to auction.
-        if (isTurn) await this.declineToBuyProperty(actorId);
+        if (canMoveOn) await this.declineToBuyProperty(actorId);
         break;
       case 'placeBid':
         await this.placeBid(actorId, message.payload?.amount);
         break;
       case 'declineToBuyProperty':
-        if (isTurn) await this.declineToBuyProperty(actorId);
+        if (canMoveOn) await this.declineToBuyProperty(actorId);
         break;
       default:
         console.log(`Unknown action: ${message.action}`);
@@ -590,6 +636,17 @@ export class Game implements DurableObject {
     if (!publisher) return;
     this.videoPublishers.delete(ws);
     this.sendToSeated({ type: 'VIDEO_PEER_OFF', payload: { peerId: publisher.peerId } }, ws);
+  }
+
+  /** Sends a message to every connection a player has open. */
+  private sendToPlayer(playerId: number, message: any) {
+    const text = JSON.stringify(message);
+    for (const [ws, id] of this.playerIds) {
+      if (id !== playerId) continue;
+      try {
+        ws.send(text);
+      } catch {}
+    }
   }
 
   /** Sends a message to every seated player's connection except one. */
@@ -1847,39 +1904,117 @@ export class Game implements DurableObject {
 
   /**
    * Proposes a trade between two players.
-   * @param initiatorId The ID of the player proposing the trade.
-   * @param payload The details of the trade proposal.
-   * @returns A promise that resolves when the trade is proposed.
+   * @returns Why the trade can't be proposed, or undefined if it was.
    */
-  async proposeTrade(initiatorId: number, payload: any) {
-    if (!this.gameState) return;
+  proposeTrade(initiatorId: number, payload: any): string | undefined {
+    if (!this.gameState) return 'There is no game.';
     const gs = this.gameState;
     const recipientId = Number(payload?.recipientId);
     const from = gs.players.find(p => p.id === initiatorId);
     const to = gs.players.find(p => p.id === recipientId);
-    if (!from || !to || from.id === to.id || from.bankrupt || to.bankrupt) return;
+    if (!from || !to || from.id === to.id || from.bankrupt || to.bankrupt) return 'Pick a player who is still in the game.';
+    if (gs.status === 'finished') return 'The game is over.';
+    if (gs.auction) return 'Wait for the auction to finish.';
+    if (gs.trade) return 'Another trade is waiting for an answer.';
     const ids = (v: any) => Array.isArray(v) ? [...new Set(v.map(Number).filter(Number.isInteger))] : [];
+    const side = (v: any) => ({
+      money: Math.max(0, Math.floor(Number(v?.money) || 0)),
+      properties: ids(v?.properties),
+      jailCards: Math.max(0, Math.floor(Number(v?.jailCards) || 0)),
+    });
     const trade = {
+      expiresAt: Date.now() + TRADE_ANSWER_MS,
       initiatorId: from.id,
       recipientId: to.id,
-      offer: {
-        money: Math.max(0, Math.floor(Number(payload?.offer?.money) || 0)),
-        properties: ids(payload?.offer?.properties),
-        jailCards: Math.max(0, Math.floor(Number(payload?.offer?.jailCards) || 0)),
-      },
-      request: {
-        money: Math.max(0, Math.floor(Number(payload?.request?.money) || 0)),
-        properties: ids(payload?.request?.properties),
-        jailCards: Math.max(0, Math.floor(Number(payload?.request?.jailCards) || 0)),
-      },
+      offer: side(payload?.offer),
+      request: side(payload?.request),
     };
+    const empty = (t: typeof trade.offer) => !t.money && !t.properties.length && !t.jailCards;
+    if (empty(trade.offer) && empty(trade.request)) return 'Add something to the trade first.';
     const problem = this.tradeProblem(trade);
-    if (problem) {
-      gs.log.push(`Trade not proposed: ${problem}`);
-      return;
-    }
+    if (problem) return `Can't offer that: ${problem}`;
     gs.trade = trade;
-    gs.log.push(`${from.name} proposed a trade to ${to.name}.`);
+    gs.log.push(`${from.name} offered ${to.name} a trade: ${this.describeSide(trade.offer)} for ${this.describeSide(trade.request)}.`);
+    return undefined;
+  }
+
+  private describeSide(side: NonNullable<GameState['trade']>['offer']): string {
+    const parts = side.properties.map(id => this.gameState?.squares.find(s => s.id === id)?.name || 'a property');
+    if (side.money) parts.unshift(`$${side.money}`);
+    if (side.jailCards) parts.push(`${side.jailCards} jail card${side.jailCards > 1 ? 's' : ''}`);
+    return parts.join(' + ') || 'nothing';
+  }
+
+  /** Ends the waiting trade and records how, for the log and the players' screens. */
+  private closeTrade(result: NonNullable<GameState['lastTrade']>['result'], message: string) {
+    const gs = this.gameState;
+    if (!gs?.trade) return;
+    const { initiatorId, recipientId } = gs.trade;
+    gs.trade = undefined;
+    gs.lastTrade = { id: crypto.randomUUID(), initiatorId, recipientId, result, message };
+    gs.log.push(message);
+  }
+
+  /** Called from the alarm: has an AI answer its offer, and drops offers nobody answered. */
+  private async checkTrade() {
+    const gs = this.gameState;
+    if (!gs?.trade) return;
+    const from = gs.players.find(p => p.id === gs.trade!.initiatorId);
+    const to = gs.players.find(p => p.id === gs.trade!.recipientId);
+    if (!from || !to || gs.status === 'finished') {
+      this.closeTrade('cancelled', 'The trade was cancelled.');
+    } else if (!to.isHuman) {
+      const refusal = this.tradeProblem(gs.trade) ? undefined : this.aiTradeRefusal(gs.trade, to);
+      if (refusal) this.closeTrade('declined', `${to.name} declined ${from.name}'s trade: ${refusal}`);
+      else await this.acceptTrade(to.id);
+    } else if (Date.now() >= (gs.trade.expiresAt ?? 0)) {
+      this.closeTrade('expired', `${to.name} didn't answer ${from.name}'s trade in time.`);
+    }
+  }
+
+  /** What a player's cash, properties and jail cards are worth to them; sets are worth extra. */
+  private holdingsValue(playerId: number, money: number, jailCards: number, ownerOf: (s: Square) => number | undefined): number {
+    const gs = this.gameState!;
+    let total = money + jailCards * JAIL_CARD_VALUE;
+    for (const sq of gs.squares) {
+      if (ownerOf(sq) !== playerId) continue;
+      const group = gs.squares.filter(s => sq.group ? s.group === sq.group : s === sq);
+      const held = group.filter(s => ownerOf(s) === playerId).length;
+      const bonus = held === group.length && group.length > 1 ? 2 : held > 1 ? 1.25 : 1;
+      total += (sq.price || 0) * bonus * (sq.mortgaged ? 0.5 : 1);
+    }
+    return total;
+  }
+
+  /** Why an AI turns a trade down, or undefined if it accepts. */
+  private aiTradeRefusal(t: NonNullable<GameState['trade']>, ai: Player): string | undefined {
+    const gs = this.gameState!;
+    const now = (s: Square) => s.ownerId;
+    const after = (s: Square) => t.offer.properties.includes(s.id) ? t.recipientId
+      : t.request.properties.includes(s.id) ? t.initiatorId : s.ownerId;
+
+    const cashAfter = ai.money + t.offer.money - t.request.money;
+    if (t.request.money > t.offer.money && cashAfter < 100) return 'not willing to run that low on cash.';
+
+    const cards = this.jailCardCount(ai);
+    const gain = this.holdingsValue(ai.id, cashAfter, cards + t.offer.jailCards - t.request.jailCards, after)
+      - this.holdingsValue(ai.id, ai.money, cards, now);
+
+    // Handing someone a full set costs an AI more than the property's price.
+    const completes = (id: number, set: Square[]) => set.every(s => after(s) === id) && !set.every(s => now(s) === id);
+    let danger = 0;
+    let set = '';
+    for (const group of new Set(gs.squares.map(s => s.group).filter(Boolean))) {
+      const squares = gs.squares.filter(s => s.group === group);
+      if (!completes(t.initiatorId, squares)) continue;
+      danger += squares.reduce((sum, s) => sum + (s.price || 0), 0) * 0.75;
+      set = String(group).replace('-', ' ');
+    }
+
+    const shortBy = Math.ceil((danger - gain) / 10) * 10;
+    if (shortBy <= 0) return undefined;
+    const more = `not without about $${shortBy} more.`;
+    return set ? `it would complete your ${set} set, so ${more}` : more;
   }
 
   /** Returns why a trade cannot happen right now, or undefined if it can. */
@@ -1920,8 +2055,7 @@ export class Game implements DurableObject {
     // Money or property may have changed since the offer was made.
     const problem = this.tradeProblem(t);
     if (problem) {
-      this.gameState.trade = undefined;
-      this.gameState.log.push(`Trade cancelled: ${problem}`);
+      this.closeTrade('cancelled', `Trade cancelled: ${problem}`);
       return;
     }
     this.moveJailCards(from, to, t.offer.jailCards);
@@ -1934,8 +2068,7 @@ export class Game implements DurableObject {
     for (const pid of t.request.properties) {
       const sq = this.gameState.squares.find(s => s.id === pid); if (sq && sq.ownerId === to.id) sq.ownerId = from.id;
     }
-    this.gameState.trade = undefined;
-    this.gameState.log.push(`Trade completed between ${from.name} and ${to.name}.`);
+    this.closeTrade('accepted', `${to.name} accepted ${from.name}'s trade.`);
   }
 
   /**
@@ -1947,8 +2080,8 @@ export class Game implements DurableObject {
     if (!this.gameState || !this.gameState.trade) return;
     const t = this.gameState.trade;
     if (actorId !== t.recipientId) return;
-    this.gameState.trade = undefined;
-    this.gameState.log.push(`Trade rejected.`);
+    const name = (id: number) => this.gameState!.players.find(p => p.id === id)?.name;
+    this.closeTrade('declined', `${name(t.recipientId)} declined ${name(t.initiatorId)}'s trade.`);
   }
 
   /**

@@ -34,16 +34,7 @@
         </div>
         <div style="flex: 0 0 140px;">
           <label for="player-color">Token</label>
-          <select id="player-color" title="Choose your token color">
-            <option value="Yellow">Yellow</option>
-            <option value="Red">Red</option>
-            <option value="Blue">Blue</option>
-            <option value="Green">Green</option>
-            <option value="Orange">Orange</option>
-            <option value="Purple">Purple</option>
-            <option value="Aqua">Aqua</option>
-            <option value="Fuchsia">Fuchsia</option>
-          </select>
+          <select id="player-color" title="Choose your token color"></select>
         </div>
       </div>
     </section>
@@ -92,6 +83,9 @@
   </div>
 
   <script type="module">
+    import { initColorSelect } from './js/token-color.js';
+    initColorSelect(document.getElementById('player-color'));
+
     // Check authentication
     async function checkAuth() {
       try {
@@ -153,7 +147,6 @@
       btn.addEventListener('click', async () => {
         const count = btn.dataset.count;
         const playerName = document.getElementById('player-name').value.trim() || 'Player';
-        const playerColor = document.getElementById('player-color').value;
 
         // Create a new lobby
         try {
@@ -163,7 +156,6 @@
           if (data.id) {
             // Store player preferences
             sessionStorage.setItem('playerName', playerName);
-            sessionStorage.setItem('playerColor', playerColor);
             sessionStorage.setItem('playerCount', count);
             sessionStorage.setItem('isHost', 'true');
 
@@ -177,6 +169,11 @@
       });
     });
 
+    // Keep the name when joining through the lobby
+    document.getElementById('player-name').addEventListener('change', (e) => {
+      sessionStorage.setItem('playerName', e.target.value.trim());
+    });
+
     // Browse lobbies
     document.getElementById('join-lobby-btn').addEventListener('click', () => {
       window.location.href = '/lobby.html';
@@ -187,10 +184,8 @@
       const code = document.getElementById('game-code').value.trim();
       if (code) {
         const playerName = document.getElementById('player-name').value.trim() || 'Player';
-        const playerColor = document.getElementById('player-color').value;
 
         sessionStorage.setItem('playerName', playerName);
-        sessionStorage.setItem('playerColor', playerColor);
         sessionStorage.setItem('isHost', 'false');
 
         window.location.href = `/#${code}`;

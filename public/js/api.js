@@ -56,7 +56,7 @@ function getWsOrigin() {
   return window.location.origin.replace(/^http/, 'ws');
 }
 
-export function connect(gameId, { onWelcome, onState, onVideo, onError, onClose, onOpen } = {}) {
+export function connect(gameId, { onWelcome, onState, onVideo, onTradeProblem, onError, onClose, onOpen } = {}) {
   const wsBase = getWsOrigin();
   const wsUrl = `${wsBase}/api/game/${gameId}/websocket`;
   const ws = new WebSocket(wsUrl);
@@ -89,6 +89,8 @@ export function connect(gameId, { onWelcome, onState, onVideo, onError, onClose,
         appendChatMessage(message.payload);
       } else if (message.type?.startsWith('VIDEO_')) {
         onVideo && onVideo(message);
+      } else if (message.type === 'TRADE_PROBLEM') {
+        onTradeProblem && onTradeProblem(message.payload);
       } else if (message.error) {
         onError && onError(message.error);
       }

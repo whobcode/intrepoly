@@ -60,6 +60,8 @@ export interface GameState {
   status?: 'open' | 'finished';
   winnerId?: number;
   trade?: {
+    /** When an unanswered offer is dropped, so it can't hold the game up forever. */
+    expiresAt?: number;
     initiatorId: number;
     recipientId: number;
     offer: {
@@ -72,6 +74,14 @@ export interface GameState {
       properties: number[];
       jailCards: number;
     };
+  };
+  /** How the last trade offer ended, so browsers can show the result once. */
+  lastTrade?: {
+    id: string;
+    initiatorId: number;
+    recipientId: number;
+    result: 'accepted' | 'declined' | 'expired' | 'withdrawn' | 'cancelled';
+    message: string;
   };
   auction?: {
     squareId: number;

@@ -93,28 +93,11 @@
 
 		<div id="player1input" class="setup-row">
 			<label for="player1name">Name</label>
-			<input type="text" id="player1name" maxlength="16" value="Player 1" />
+			<input type="text" id="player1name" maxlength="16" placeholder="Your name" />
 		</div>
 		<div class="setup-row">
 			<label for="player1color">Token color</label>
-			<select id="player1color">
-				<option>Aqua</option>
-				<option>Black</option>
-				<option>Blue</option>
-				<option>Fuchsia</option>
-				<option>Gray</option>
-				<option>Green</option>
-				<option>Lime</option>
-				<option>Maroon</option>
-				<option>Navy</option>
-				<option>Olive</option>
-				<option>Orange</option>
-				<option>Purple</option>
-				<option>Red</option>
-				<option>Silver</option>
-				<option>Teal</option>
-				<option selected="selected">Yellow</option>
-			</select>
+			<select id="player1color"></select>
 		</div>
 		<div class="setup-row">
 			<label for="edition">Edition</label>
@@ -384,13 +367,15 @@
 				<select id="requestProps" multiple size="6"></select>
 			</div>
 		</div>
+		<div id="trade-problem" class="trade-problem" hidden></div>
 		<div class="modal-actions">
 			<button id="proposetrade" type="button" class="btn btn-primary">Propose</button>
-			<button id="accepttrade" type="button" class="btn btn-primary" style="display:none;">Accept</button>
-			<button id="rejecttrade" type="button" class="btn" style="display:none;">Reject</button>
 			<button id="tradeclose" type="button" class="btn btn-ghost">Close</button>
 		</div>
 	</div>
+
+	<!-- Trade offer waiting for an answer, or how it ended -->
+	<div id="tradeoffer" class="modal-card modal-fixed" role="dialog" aria-live="polite" style="display:none;"></div>
 
 	<script type="module" src="js/main.js"></script>
 	<script type="module" src="js/chat.js"></script>

@@ -11,6 +11,8 @@ import { whoAmI, login, logout } from './auth.js';
 import { initVideoChat, handleVideoMessage } from './video-chat.js';
 import { initBoardLogoCycling } from './board-logo.js';
 import { initStartGame } from './start-game.js';
+import { initTrade, openTrade, updateTrade, showTradeProblem } from './trade.js';
+import { initColorPicker, initColorSelect, savedColor } from './token-color.js';
 
 // Expose state for debugging
 window.__state = state;
@@ -49,8 +51,10 @@ function initGameRoomDisplay() {
   }
 }
 
-// Initialize on page load
+// Initialize on page load. This fills in a room when the address has none, so check first.
+const arrivedWithRoom = !!getCurrentGameId();
 initGameRoomDisplay();
+initColorSelect(document.getElementById('player1color'));
 
 const rollDiceBtn = document.getElementById('nextbutton');
 const startButton = document.getElementById('startbutton');
@@ -82,9 +86,8 @@ function onOpen() {
   const spectate = url.searchParams.get('spectate') === '1';
   if (!spectate) {
     const playerName = document.getElementById('player1name').value;
-    const playerColor = document.getElementById('player1color').value;
     const edition = (document.getElementById('edition')?.value) || 'classic';
-    join(playerName, playerColor, edition);
+    join(playerName, savedColor() || undefined, edition);
   } else {
     // Hide controls when spectating
     const controlDiv = document.getElementById('control');
@@ -114,11 +117,7 @@ function onState(gameState) {
   // cache
   window.__state.lastGameState = gameState;
 
-  // Live trade UI updates if modal open
-  const tradeModal = document.getElementById('trademodal');
-  if (tradeModal && tradeModal.style.display !== 'none') {
-    refreshTradeModal(gameState);
-  }
+  updateTrade(gameState);
 
   // Presence update
   if (gameState._presence) {
@@ -157,7 +156,7 @@ function onState(gameState) {
     // Disable if not current player OR if not in rolling state
     const isMyTurn = gameState.currentPlayerId === state.playerId;
     const canRoll = gameState.turnState === 'rolling' || gameState.turnState === undefined;
-    rollDiceBtn.disabled = !isMyTurn || !canRoll;
+    rollDiceBtn.disabled = !isMyTurn || !canRoll || !!gameState.trade;
     // Jail options before rolling
     const me = gameState.players.find(p => p.id === state.playerId);
     const inJailNow = !!(isMyTurn && canRoll && me?.inJail);
@@ -197,6 +196,7 @@ function updateActions(gs) {
   show('buy-btn', landed);
   show('startauction', landed || !!gs.auction);
   show('endturn', myTurn && (ts === 'ended' || ts === 'acting'));
+  for (const id of ['endturn', 'startauction']) document.getElementById(id).disabled = !!gs.trade;
 
   const buy = document.getElementById('buy-btn');
   if (buy && landed) {
@@ -211,6 +211,9 @@ function updateActions(gs) {
   if (hint) {
     let text = '';
     if (finished) text = 'Game over.';
+    else if (gs.trade) text = gs.trade.recipientId === state.playerId
+      ? 'Answer the trade offer to keep the game going.'
+      : `Waiting for ${gs.players.find(p => p.id === gs.trade.recipientId)?.name || 'a player'} to answer a trade…`;
     else if (gs.auction) text = `${gs.squares[gs.auction.squareId]?.name || 'A property'} is up for auction.`;
     else if (myTurn && rolling) text = me.inJail ? "You're in jail. Roll for doubles or pay your way out." : 'Your turn. Roll the dice!';
     else if (landed) text = `Buy ${gs.squares[me.position]?.name || 'it'} or put it up for auction.`;
@@ -254,22 +257,19 @@ async function startGame() {
 
   // Read preferences from sessionStorage (set by menu.html)
   const savedName = sessionStorage.getItem('playerName');
-  const savedColor = sessionStorage.getItem('playerColor');
   const savedCount = sessionStorage.getItem('playerCount');
   const isHost = sessionStorage.getItem('isHost') === 'true';
 
   // Update form inputs with saved preferences
   const nameInput = document.getElementById('player1name');
-  const colorInput = document.getElementById('player1color');
   if (savedName && nameInput) nameInput.value = savedName;
-  if (savedColor && colorInput) colorInput.value = savedColor;
 
   // Store player count in window for the game to use
   window.__playerCount = savedCount ? parseInt(savedCount, 10) : null;
   window.__isHost = isHost;
 
   const id = gameIdFromHash();
-  const ws = connect(id, { onWelcome, onState, onVideo: handleVideoMessage, onError, onClose, onOpen });
+  const ws = connect(id, { onWelcome, onState, onVideo: handleVideoMessage, onTradeProblem: showTradeProblem, onError, onClose, onOpen });
   setWebSocket(ws);
   // Show the board/controls immediately after clicking Start
   showGame();
@@ -397,20 +397,21 @@ window.addEventListener('DOMContentLoaded', async () => {
   await refreshAuth();
 
   // If user is logged in and there's no game hash, redirect to menu
-  const hash = window.location.hash.slice(1);
-  if (window.__user && !hash) {
+  if (window.__user && !arrivedWithRoom) {
     window.location.href = '/menu.html';
     return;
   }
 
   // If there's a game hash and user is logged in, auto-start the game
-  if (window.__user && hash) {
+  if (window.__user) {
     // Small delay to ensure everything is loaded
     setTimeout(() => startGame(), 100);
   }
 
   initChatUI();
   initVideoChat();
+  initTrade();
+  initColorPicker();
   initStartGame();
 
   const loginBtn = document.getElementById('loginbtn');
@@ -553,97 +554,6 @@ window.addEventListener('DOMContentLoaded', async () => {
     };
   }
 });
-
-// Trade UI
-function openTrade() {
-  const modal = document.getElementById('trademodal');
-  if (!modal) return;
-  refreshTradeModal(window.__state?.lastGameState);
-  modal.style.display = 'block';
-  document.getElementById('tradetarget').onchange = () => refreshTradeModal(window.__state?.lastGameState);
-  document.getElementById('proposetrade').onclick = () => {
-    const targetSel = document.getElementById('tradetarget');
-    const offerProps = document.getElementById('offerProps');
-    const requestProps = document.getElementById('requestProps');
-    const to = parseInt(targetSel.value, 10);
-    const offerMoney = parseInt(document.getElementById('offerMoney').value || '0', 10) || 0;
-    const requestMoney = parseInt(document.getElementById('requestMoney').value || '0', 10) || 0;
-    const offerPropsSel = Array.from(offerProps.selectedOptions).map(o => parseInt(o.value, 10));
-    const requestPropsSel = Array.from(requestProps.selectedOptions).map(o => parseInt(o.value, 10));
-    if (Number.isInteger(to)) {
-      send('proposeTrade', {
-        recipientId: to,
-        offer: { money: offerMoney, properties: offerPropsSel, jailCards: 0 },
-        request: { money: requestMoney, properties: requestPropsSel, jailCards: 0 }
-      });
-    }
-  };
-  document.getElementById('accepttrade').onclick = () => send('acceptTrade');
-  document.getElementById('rejecttrade').onclick = () => send('rejectTrade');
-  document.getElementById('tradeclose').onclick = () => { modal.style.display = 'none'; };
-}
-
-function refreshTradeModal(gs) {
-  const modal = document.getElementById('trademodal');
-  if (!modal || !gs) return;
-  const targetSel = document.getElementById('tradetarget');
-  const offerProps = document.getElementById('offerProps');
-  const requestProps = document.getElementById('requestProps');
-  // Keep what the player already picked: this runs on every game update while the modal is open
-  const keepTarget = targetSel.value;
-  const keepOffer = new Set(Array.from(offerProps.selectedOptions, o => o.value));
-  const keepRequest = new Set(Array.from(requestProps.selectedOptions, o => o.value));
-  targetSel.innerHTML = '';
-  offerProps.innerHTML = '';
-  requestProps.innerHTML = '';
-  // Populate target list
-  for (const p of gs.players) {
-    if (p.id !== window.__state.playerId && !p.bankrupt) {
-      const opt = document.createElement('option'); opt.value = p.id; opt.textContent = `${p.name} ($${p.money})`;
-      targetSel.appendChild(opt);
-    }
-  }
-  if (keepTarget && [...targetSel.options].some(o => o.value === keepTarget)) targetSel.value = keepTarget;
-  const targetId = parseInt(targetSel.value, 10);
-  // Group properties by owner and color
-  const mine = gs.squares.filter(s => s.ownerId === window.__state.playerId);
-  const theirs = gs.squares.filter(s => s.ownerId !== undefined && s.ownerId === targetId);
-  const groupLabel = g => g?.replace('-', ' ') || 'misc';
-  const addGrouped = (list, squares) => {
-    const byGroup = new Map();
-    for (const s of squares) {
-      const k = s.group || 'other';
-      if (!byGroup.has(k)) byGroup.set(k, []);
-      byGroup.get(k).push(s);
-    }
-    for (const [g, arr] of byGroup.entries()) {
-      const og = document.createElement('optgroup');
-      og.label = groupLabel(g);
-      for (const s of arr) {
-        const houses = s.houses ? ` (${s.houses === 5 ? 'Hotel' : s.houses+' houses'})` : '';
-        const opt = document.createElement('option');
-        opt.value = s.id; opt.textContent = `${s.name}${houses}`;
-        og.appendChild(opt);
-      }
-      list.appendChild(og);
-    }
-  };
-  addGrouped(offerProps, mine);
-  addGrouped(requestProps, theirs);
-  for (const o of offerProps.options) o.selected = keepOffer.has(o.value);
-  for (const o of requestProps.options) o.selected = keepRequest.has(o.value);
-  // Accept/reject visibility
-  const acceptBtn = document.getElementById('accepttrade');
-  const rejectBtn = document.getElementById('rejecttrade');
-  if (gs.trade && gs.trade.recipientId === window.__state.playerId) {
-    acceptBtn.style.display = '';
-    rejectBtn.style.display = '';
-  } else {
-    acceptBtn.style.display = 'none';
-    rejectBtn.style.display = 'none';
-  }
-}
-
 
 // Keep WebSocket alive
 setInterval(() => { try { send('ping'); } catch {} }, 30000);
