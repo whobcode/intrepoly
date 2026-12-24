@@ -7,6 +7,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png" />
   <link rel="apple-touch-icon" href="/icon-180.png" />
   <link rel="stylesheet" href="/pages.css" />
+  <link rel="stylesheet" href="/editions.css" />
 </head>
 <body>
   <header class="topbar">
@@ -40,7 +41,8 @@
     </section>
 
     <section class="card">
-      <h2>Play</h2>
+      <h2>Pick a board</h2>
+      <div class="editions" id="editions" role="radiogroup" aria-label="Board edition"></div>
       <div class="actions">
         <button class="btn btn-primary" id="start-game-btn" type="button">Start new game</button>
         <button class="btn" id="join-lobby-btn" type="button">Browse lobbies</button>
@@ -84,7 +86,9 @@
 
   <script type="module">
     import { initColorSelect } from './js/token-color.js';
+    import { initEditionCards, savedEdition } from './js/editions.js';
     initColorSelect(document.getElementById('player-color'));
+    initEditionCards(document.getElementById('editions'));
 
     // Check authentication
     async function checkAuth() {
@@ -150,7 +154,11 @@
 
         // Create a new lobby
         try {
-          const res = await fetch('/api/lobby/create', { method: 'POST' });
+          const res = await fetch('/api/lobby/create', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ edition: savedEdition() }),
+          });
           const data = await res.json();
 
           if (data.id) {

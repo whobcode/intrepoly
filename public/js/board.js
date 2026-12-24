@@ -1,6 +1,7 @@
 // Board build + token/owner updates
 import { state, markBoardBuilt } from './state.js';
 import { groupColor } from './icons.js';
+import { edition } from './editions.js';
 
 export function buildBoard(squares) {
   if (state.boardBuilt) return;
@@ -10,8 +11,9 @@ export function buildBoard(squares) {
     if (!cell) continue;
 
     cell.innerHTML = '';
+    cell.classList.remove('has-band', 'has-icon');
     cell.title = s.name;
-    cell.addEventListener('click', () => showPropertyInfo(i));
+    cell.onclick = () => showPropertyInfo(i);
 
     const anchor = document.createElement('div');
     anchor.id = `cell${i}anchor`;
@@ -22,17 +24,29 @@ export function buildBoard(squares) {
     name.id = `cell${i}name`;
     name.className = 'cell-name';
     name.textContent = s.name;
+    // Shrink names whose longest word wouldn't fit across a narrow top or bottom square
+    const longest = Math.max(...s.name.split(/[\s-]/).map(w => w.length));
+    if (longest > 8 && /board-(top|bottom)/.test(cell.className)) name.style.setProperty('--fit', (8.2 / longest).toFixed(2));
     anchor.appendChild(name);
 
     // Icons for special squares (and utilities/railroads)
+    const icon = edition().icons[i];
     const asset = assetForSquare(s);
-    if (asset) {
+    if (icon || asset) {
       const center = document.createElement('div');
       center.className = 'cell-center';
-      const img = document.createElement('img');
-      img.src = `https://raw.githubusercontent.com/whobcode/intrepimages/main/board/${asset}`;
-      img.alt = '';
-      center.appendChild(img);
+      if (icon) {
+        const span = document.createElement('span');
+        span.className = 'cell-icon';
+        cell.classList.add('has-icon');
+        span.textContent = icon;
+        center.appendChild(span);
+      } else {
+        const img = document.createElement('img');
+        img.src = `/images/${asset}`;
+        img.alt = '';
+        center.appendChild(img);
+      }
       anchor.appendChild(center);
     }
 
@@ -192,7 +206,7 @@ function showPropertyInfo(squareId) {
     'jail': '🔒 Jail / Just Visiting',
     'free-parking': '🅿️ Free Parking'
   };
-  typeEl.textContent = typeLabels[sq.type] || sq.type;
+  typeEl.textContent = edition().labels[sq.type] || typeLabels[sq.type] || sq.type;
 
   // Show/hide sections based on type
   const isProperty = sq.type === 'property';
@@ -223,10 +237,10 @@ function showPropertyInfo(squareId) {
     });
   } else if (isRailroad) {
     const railroadRents = [
-      { label: '1 Railroad owned', rent: 25 },
-      { label: '2 Railroads owned', rent: 50 },
-      { label: '3 Railroads owned', rent: 100 },
-      { label: '4 Railroads owned', rent: 200 }
+      { label: `1 ${edition().ride} owned`, rent: 25 },
+      { label: `2 ${edition().ride}s owned`, rent: 50 },
+      { label: `3 ${edition().ride}s owned`, rent: 100 },
+      { label: `4 ${edition().ride}s owned`, rent: 200 }
     ];
     railroadRents.forEach(r => {
       const div = document.createElement('div');

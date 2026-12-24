@@ -1,5 +1,6 @@
 import { GameState, WebSocketMessage, Player } from './types';
 import { Square, Card, squares as squareData, chanceCards as chanceCardData, communityChestCards as communityChestCardData } from './board-data';
+import { EDITIONS, EditionId, editionId } from './editions';
 import { getCookie, verifySession } from './auth';
 import { DEFAULT_TEXT_MODEL, runText } from './ai';
 
@@ -13,8 +14,9 @@ const MAX_NAME_LENGTH = 24;
 const TRADE_ANSWER_MS = 60_000;
 const JAIL_CARD_VALUE = 50;
 /** Token colors handed out when a player hasn't picked one, or someone already has it. */
-const TOKEN_COLORS = ['Red', 'Blue', 'Green', 'Orange', 'Purple', 'Aqua', 'Fuchsia', 'Yellow',
-  'Lime', 'Teal', 'Maroon', 'Navy', 'Olive', 'Silver', 'Gray', 'Black'];
+// The ones that look like an AI player's color come last.
+const TOKEN_COLORS = ['Blue', 'Green', 'Fuchsia', 'Aqua', 'Silver', 'Black', 'Olive', 'Maroon',
+  'Red', 'Yellow', 'Gray', 'Orange', 'Purple', 'Teal', 'Lime', 'Navy'];
 
 const sameColor = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
@@ -127,6 +129,17 @@ export class Game implements DurableObject {
     }
   }
 
+  private get edition() {
+    return EDITIONS[this.gameState?.edition || 'classic'];
+  }
+
+  /** Changes the board's names and cards. Safe mid-game: owners, prices and decks stay put. */
+  private setEdition(id: EditionId) {
+    if (!this.gameState) return;
+    this.gameState.edition = id;
+    for (const sq of this.gameState.squares) sq.name = EDITIONS[id].squares[sq.id];
+  }
+
   /**
    * Single alarm drives everything that happens without a human click:
    * closing auctions, trade answers, AI turns, and skipping a bankrupt player's turn.
@@ -206,6 +219,15 @@ export class Game implements DurableObject {
     }
 
     const url = new URL(request.url);
+    // Only the Worker can ask for this path: requests from outside always start with /api/game/.
+    if (url.pathname === '/new-room') {
+      const edition = editionId(url.searchParams.get('edition'));
+      if (edition && this.gameState && !this.gameState.players.length) {
+        this.setEdition(edition);
+        await this.state.storage.put('gameState', this.gameState);
+      }
+      return new Response(null, { status: 204 });
+    }
     if (url.pathname.endsWith('/websocket')) {
       const upgradeHeader = request.headers.get('Upgrade');
       if (!upgradeHeader || upgradeHeader !== 'websocket') {
@@ -259,6 +281,9 @@ export class Game implements DurableObject {
         const message: WebSocketMessage = JSON.parse(msg.data as string);
 
         if (message.action === 'join') {
+            // A room opened straight from its link has no edition yet; the first player's pick counts.
+            const edition = editionId(message.payload?.edition);
+            if (edition && this.gameState && !this.gameState.edition && !this.gameState.players.length) this.setEdition(edition);
             await this.addPlayer(
               ws,
               message.payload?.name,
@@ -536,6 +561,13 @@ export class Game implements DurableObject {
       case 'ping':
         // no-op heartbeat
         return;
+      case 'set-edition': {
+        const edition = editionId(message.payload?.edition);
+        if (!isHostSocket || !edition || edition === (gs.edition || 'classic')) return;
+        this.setEdition(edition);
+        gs.log.push(`${actor?.name} switched to the ${EDITIONS[edition].name} edition.`);
+        break;
+      }
       case 'set-color': {
         const color = sanitizeColor(message.payload?.color);
         if (actor && color) this.claimColor(actor, color);
@@ -826,19 +858,19 @@ export class Game implements DurableObject {
             // Doubles free you, but you do not roll again after leaving jail this way.
             player.inJail = false;
             player.jailTurns = 0;
-            this.gameState.log.push(`${player.name} rolled doubles and got out of jail!`);
+            this.gameState.log.push(`${player.name} rolled doubles and ${this.edition.jail.free}!`);
             await this.movePlayer(playerId, die1 + die2);
         } else {
             player.jailTurns++;
             if (player.jailTurns >= 3) {
-                this.gameState.log.push(`${player.name} must pay $50 to leave jail.`);
+                this.gameState.log.push(`${player.name} must pay $50 ${this.edition.jail.leave}.`);
                 await this.pay(player, 50);
                 if (player.bankrupt) return;
                 player.inJail = false;
                 player.jailTurns = 0;
                 await this.movePlayer(playerId, die1 + die2);
             } else {
-                this.gameState.log.push(`${player.name} remains in jail.`);
+                this.gameState.log.push(`${player.name} ${this.edition.jail.stay}.`);
             }
         }
         // Keep a buy prompt or auction from the move; otherwise the turn is over.
@@ -847,7 +879,7 @@ export class Game implements DurableObject {
         if (isDoubles) {
             this.gameState.doublesCount++;
             if (this.gameState.doublesCount >= 3) {
-                this.gameState.log.push(`${player.name} rolled doubles three times and is sent to jail!`);
+                this.gameState.log.push(`${player.name} rolled doubles three times and ${this.edition.jail.sent}!`);
                 this.goToJail(playerId);
                 this.gameState.doublesCount = 0;
                 this.gameState.turnState = 'ended';
@@ -884,7 +916,7 @@ export class Game implements DurableObject {
     player.money -= 50;
     player.inJail = false;
     player.jailTurns = 0;
-    gs.log.push(`${player.name} paid $50 to get out of jail.`);
+    gs.log.push(`${player.name} paid $50 ${this.edition.jail.leave}.`);
   }
 
   /** Plays a Get Out of Jail Free card before rolling; the card goes back under its deck. */
@@ -900,7 +932,7 @@ export class Game implements DurableObject {
     this.returnJailCard(deck);
     player.inJail = false;
     player.jailTurns = 0;
-    gs.log.push(`${player.name} used a Get Out of Jail Free card.`);
+    gs.log.push(`${player.name} used a card ${this.edition.jail.leave}.`);
   }
 
   /** Puts a Get Out of Jail Free card back at the bottom of its deck. */
@@ -975,21 +1007,21 @@ export class Game implements DurableObject {
               }
               break;
           case 'tax':
-              const taxAmount = square.name === 'Luxury Tax' ? 100 : 200;
+              const taxAmount = square.id === 38 ? 100 : 200;
               this.gameState.log.push(`${player.name} paid $${taxAmount} in taxes.`);
               await this.pay(player, taxAmount);
               break;
           case 'go-to-jail':
-              this.gameState.log.push(`${player.name} is sent to jail!`);
+              this.gameState.log.push(`${player.name} ${this.edition.jail.sent}!`);
               this.goToJail(playerId);
               this.gameState.turnState = 'ended';
               break;
           case 'chance':
-              this.gameState.log.push(`${player.name} landed on Chance.`);
+              this.gameState.log.push(`${player.name} landed on ${square.name}.`);
               await this.drawCard(player, 'chance');
               break;
           case 'community-chest':
-              this.gameState.log.push(`${player.name} landed on Community Chest.`);
+              this.gameState.log.push(`${player.name} landed on ${square.name}.`);
               await this.drawCard(player, 'community-chest');
               break;
           case 'go':
@@ -1250,7 +1282,8 @@ export class Game implements DurableObject {
 
     const cardIndex = deck.shift()!;
     const card = cardData[cardIndex];
-    this.gameState.log.push(`${player.name} drew: "${card.text}"`);
+    const text = (deckType === 'chance' ? this.edition.chance : this.edition.communityChest)[cardIndex];
+    this.gameState.log.push(`${player.name} drew: "${text}"`);
 
     // Put card back at the bottom of the deck unless it's a keeper
     if (card.action !== 'get-out-of-jail-free') {
@@ -2008,7 +2041,7 @@ export class Game implements DurableObject {
       const squares = gs.squares.filter(s => s.group === group);
       if (!completes(t.initiatorId, squares)) continue;
       danger += squares.reduce((sum, s) => sum + (s.price || 0), 0) * 0.75;
-      set = String(group).replace('-', ' ');
+      set = group === 'railroad' ? this.edition.rides : String(group).replace('-', ' ');
     }
 
     const shortBy = Math.ceil((danger - gain) / 10) * 10;

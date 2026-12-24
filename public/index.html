@@ -7,6 +7,7 @@
 	<link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png" />
 	<link rel="apple-touch-icon" href="/icon-180.png" />
 	<link rel="stylesheet" href="game.css" />
+	<link rel="stylesheet" href="editions.css" />
 </head>
 
 <body>
@@ -21,6 +22,7 @@
 		<nav class="topbar-links">
 			<a href="/lobby.html" id="lobbylink" class="chip" title="Open lobby">Lobby</a>
 			<button id="sharelink" class="chip" type="button" title="Copy invite link">Copy invite</button>
+			<select id="edition-switch" title="Change the board for everyone" aria-label="Board edition" hidden></select>
 		</nav>
 		<div id="ai-toolbar" class="ai-ask">
 			<select id="aiModelSelect" title="AI model"></select>
@@ -102,7 +104,6 @@
 		<div class="setup-row">
 			<label for="edition">Edition</label>
 			<select id="edition">
-				<option value="classic" selected>Classic</option>
 				<option value="nyc" disabled>New York City (coming soon)</option>
 			</select>
 		</div>
@@ -147,8 +148,10 @@
 				</tr><tr>
 					<td class="cell board-left" id="cell19"></td>
 					<td class="board-center" id="board-center-cell">
+						<div id="board-scene"></div>
 						<div class="center-inner">
 							<div id="board-logo-slot"></div>
+							<div id="edition-title" hidden></div>
 							<div id="control">
 								<div id="quickstats" class="turn-banner">
 									<span class="turn-label">Now playing</span>

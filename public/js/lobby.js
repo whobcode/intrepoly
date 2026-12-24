@@ -1,4 +1,5 @@
 // Lobby page: list open rooms, create one, resume the last game.
+import { initEditionSelect } from './editions.js';
 
 const roomsEl = document.getElementById('rooms');
 const statusEl = document.getElementById('lobbystatus');
@@ -69,7 +70,11 @@ async function listRooms() {
 
 async function createRoom() {
   try {
-    const res = await fetch('/api/lobby/create', { method: 'POST' });
+    const res = await fetch('/api/lobby/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ edition: document.getElementById('room-edition').value }),
+    });
     const data = await res.json();
     if (!res.ok || !data.id) throw new Error(data.error || 'failed');
     setStatus(`Created room ${data.id}.`, 2500);
@@ -100,5 +105,6 @@ async function showUser() {
 document.getElementById('createroom').onclick = createRoom;
 document.getElementById('refreshrooms').onclick = listRooms;
 document.getElementById('resumelast').onclick = resumeLast;
+initEditionSelect(document.getElementById('room-edition'));
 showUser();
 listRooms();

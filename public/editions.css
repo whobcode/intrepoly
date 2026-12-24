@@ -1,0 +1,129 @@
+/* Christmas and Memphis editions. Classic is game.css as it stands. */
+
+#board-scene { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+#board-scene svg { position: absolute; left: 0; width: 100%; height: auto; display: block; }
+.scene-top { top: 0; }
+.scene-bottom { bottom: 0; }
+#edition-title { font-size: clamp(18px, 4.4cqw, 44px); line-height: 1; text-align: center; margin-top: -.6cqw; white-space: nowrap; }
+.cell-icon { font-size: clamp(7px, 2.2cqw, 24px); line-height: 1.05; }
+.board-corner .cell-icon { font-size: clamp(14px, 5cqw, 52px); }
+.cell.mortgaged .cell-icon { filter: grayscale(1); }
+
+#edition-switch { height: 30px; padding: 0 8px; border-radius: 999px; font-size: 12.5px; font-weight: 600; }
+
+/* ---------- Christmas: snow, pine and a candy-cane rim ---------- */
+
+body[data-edition="christmas"] {
+  --panel: #10201a; --panel-2: #162a22; --line: #21392f; --line-2: #2f4c40; --muted: #8fa99d;
+  background:
+    radial-gradient(1000px 620px at 50% -200px, #1d4a37 0%, transparent 70%),
+    radial-gradient(800px 600px at 105% 110%, #4a1519 0%, transparent 65%),
+    #07110d;
+  background-attachment: fixed;
+}
+body[data-edition="christmas"] #board {
+  --paper: #fbfaf6; --ink: #1b2a23; --ink-muted: #61756b;
+  border: 9px solid transparent;
+  border-radius: 20px;
+  background:
+    linear-gradient(#17352a, #17352a) padding-box,
+    repeating-linear-gradient(45deg, #cf202f 0 11px, #fff 11px 22px) border-box;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .5), 0 40px 90px -20px rgba(0, 0, 0, .85);
+}
+body[data-edition="christmas"] #board-center-cell {
+  background: radial-gradient(circle at 50% 30%, #1c5a41 0%, #10402d 48%, #092519 100%);
+}
+body[data-edition="christmas"] #edition-title {
+  font-family: "Berkshire Swash", Georgia, serif;
+  color: #fff;
+  text-shadow: 0 .25cqw 0 #a5121f, 0 .6cqw 1.6cqw rgba(0, 0, 0, .5);
+}
+body[data-edition="christmas"] .banker-message { background: rgba(5, 26, 17, .82); }
+.bulb { animation: twinkle 2.4s ease-in-out var(--d) infinite; }
+@keyframes twinkle { 0%, 100% { opacity: 1; } 50% { opacity: .38; } }
+.snow i { position: absolute; top: -8px; border-radius: 50%; background: #fff; opacity: .75; animation: snowfall var(--t) linear var(--s) infinite; }
+@keyframes snowfall { to { transform: translate(var(--x), 78cqw); } }
+
+/* ---------- Memphis: Beale Street after dark ---------- */
+
+body[data-edition="memphis"] {
+  --panel: #12162f; --panel-2: #191f40; --line: #262d56; --line-2: #353e70; --muted: #939cc4; --gold: #ffb21e; --gold-2: #ffcb5c;
+  background:
+    radial-gradient(900px 560px at 50% -200px, #2b2f7a 0%, transparent 70%),
+    radial-gradient(760px 560px at 105% 105%, #5a1838 0%, transparent 65%),
+    radial-gradient(700px 520px at -10% 100%, #123a5c 0%, transparent 60%),
+    #080a18;
+  background-attachment: fixed;
+}
+/* The rim is a theater marquee: a bulb every few pixels */
+body[data-edition="memphis"] #board {
+  --paper: #1a2145; --ink: #f6eeda; --ink-muted: #aab3da;
+  border: 13px solid transparent;
+  border-radius: 20px;
+  background:
+    linear-gradient(#0a0d1f, #0a0d1f) padding-box,
+    radial-gradient(circle, #fff3cf 0 1.6px, #ffb21e 2.4px, rgba(255, 178, 30, .28) 3.6px, transparent 5px) 0 0 / 13px 13px round border-box,
+    linear-gradient(#5e1226, #5e1226) border-box;
+  box-shadow: 0 0 0 1px #2a0812, 0 0 44px -6px rgba(255, 178, 30, .35), 0 40px 90px -20px rgba(0, 0, 0, .85);
+}
+body[data-edition="memphis"] #board td.cell.owned { background: color-mix(in srgb, var(--owner) 34%, var(--paper)); }
+body[data-edition="memphis"] .cell-center img { filter: drop-shadow(0 0 1px rgba(255, 255, 255, .5)); }
+body[data-edition="memphis"] #board-center-cell {
+  background: linear-gradient(180deg, #0b0f28 0%, #171a48 52%, #3a2358 84%, #4b2a55 100%);
+}
+body[data-edition="memphis"] #edition-title {
+  font-family: "Yellowtail", "Brush Script MT", cursive;
+  font-size: clamp(22px, 6.2cqw, 62px);
+  color: #fff1e6;
+  text-shadow: 0 0 .5cqw #ff8fa3, 0 0 1.4cqw #ff4d6d, 0 0 3.6cqw #ff2e55;
+  animation: neonOn 1.5s steps(1) 1;
+}
+@keyframes neonOn { 0%, 12%, 26%, 44% { opacity: .15; } 6%, 18%, 36%, 52%, 100% { opacity: 1; } }
+body[data-edition="memphis"] .banker-message { background: rgba(8, 10, 28, .85); }
+.mlights { animation: chase 1.6s linear infinite; filter: drop-shadow(0 0 3px rgba(255, 178, 30, .6)); }
+@keyframes chase { to { stroke-dashoffset: -16.2; } }
+
+/* ---------- Edition cards on the menu ---------- */
+
+.editions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 14px; }
+.ed-card { position: relative; display: block; margin: 0; cursor: pointer; }
+.ed-card input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+.ed-art {
+  display: grid; place-items: center;
+  height: 92px;
+  border: 8px solid transparent;
+  border-radius: 13px;
+  outline: 2px solid transparent; outline-offset: 3px;
+  transition: outline-color .15s ease;
+}
+.ed-card input:checked + .ed-art { outline-color: var(--gold); }
+.ed-card input:focus-visible + .ed-art { outline-color: #fff; }
+.ed-name { font-size: 20px; line-height: 1; color: #fff; }
+.ed-blurb { display: block; margin-top: 9px; font-size: 11.5px; line-height: 1.35; text-align: center; color: var(--muted); }
+.ed-classic .ed-art { background: linear-gradient(#f4eedd, #f4eedd) padding-box, linear-gradient(#b98a22, #b98a22) border-box; }
+.ed-classic .ed-name { color: #1c1d22; font-weight: 800; letter-spacing: -.02em; }
+.ed-christmas .ed-art { background: radial-gradient(circle at 50% 30%, #1c5a41, #0b2c1e) padding-box, repeating-linear-gradient(45deg, #cf202f 0 8px, #fff 8px 16px) border-box; }
+.ed-christmas .ed-name { font-family: "Berkshire Swash", Georgia, serif; }
+.ed-memphis .ed-art {
+  background:
+    linear-gradient(180deg, #0b0f28, #3a2358) padding-box,
+    radial-gradient(circle, #fff3cf 0 1px, #ffb21e 1.6px, transparent 3px) 0 0 / 8px 8px round border-box,
+    linear-gradient(#5e1226, #5e1226) border-box;
+}
+.ed-memphis .ed-name { font-family: "Yellowtail", "Brush Script MT", cursive; font-size: 27px; text-shadow: 0 0 4px #ff8fa3, 0 0 12px #ff2e55; }
+
+@media (max-width: 600px) {
+  #edition-title, .snow { display: none; }
+  body[data-edition] #board { border-width: 5px; border-radius: 12px; }
+  /* Too small for words: the picture stands in for the name, and tapping a square opens it */
+  .has-icon:not(.board-corner) .cell-name { display: none; }
+  .cell-icon { font-size: 13px; }
+  .board-corner .cell-icon { font-size: 17px; }
+  #topbar { gap: 6px; }
+  .topbar-links { gap: 6px; }
+  #topbar .chip, #edition-switch { padding: 0 8px; font-size: 11.5px; white-space: nowrap; }
+  #edition-switch { max-width: 88px; }
+  .ed-art { height: 74px; }
+  .ed-name { font-size: 15px; }
+  .ed-memphis .ed-name { font-size: 20px; }
+}

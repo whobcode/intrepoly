@@ -11,6 +11,7 @@ import { whoAmI, login, logout } from './auth.js';
 import { initVideoChat, handleVideoMessage } from './video-chat.js';
 import { initBoardLogoCycling } from './board-logo.js';
 import { initStartGame } from './start-game.js';
+import { edition, initEditionSelect, initEditionSwitch, showEdition } from './editions.js';
 import { initTrade, openTrade, updateTrade, showTradeProblem } from './trade.js';
 import { initColorPicker, initColorSelect, savedColor } from './token-color.js';
 
@@ -55,6 +56,7 @@ function initGameRoomDisplay() {
 const arrivedWithRoom = !!getCurrentGameId();
 initGameRoomDisplay();
 initColorSelect(document.getElementById('player1color'));
+initEditionSelect(document.getElementById('edition'));
 
 const rollDiceBtn = document.getElementById('nextbutton');
 const startButton = document.getElementById('startbutton');
@@ -104,6 +106,7 @@ function onWelcome(payload) {
 }
 
 function onState(gameState) {
+  if (showEdition(gameState)) state.boardBuilt = false;
   if (!state.boardBuilt && Array.isArray(gameState.squares) && gameState.squares.length === 40) {
     buildBoard(gameState.squares);
   }
@@ -215,7 +218,7 @@ function updateActions(gs) {
       ? 'Answer the trade offer to keep the game going.'
       : `Waiting for ${gs.players.find(p => p.id === gs.trade.recipientId)?.name || 'a player'} to answer a trade…`;
     else if (gs.auction) text = `${gs.squares[gs.auction.squareId]?.name || 'A property'} is up for auction.`;
-    else if (myTurn && rolling) text = me.inJail ? "You're in jail. Roll for doubles or pay your way out." : 'Your turn. Roll the dice!';
+    else if (myTurn && rolling) text = me.inJail ? `${edition().jailHint} Roll for doubles or pay your way out.` : 'Your turn. Roll the dice!';
     else if (landed) text = `Buy ${gs.squares[me.position]?.name || 'it'} or put it up for auction.`;
     else if (myTurn) text = 'Build, trade, or end your turn.';
     else if (me?.bankrupt) text = "You're bankrupt. Watching the rest of the game.";
@@ -412,6 +415,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   initVideoChat();
   initTrade();
   initColorPicker();
+  initEditionSwitch();
   initStartGame();
 
   const loginBtn = document.getElementById('loginbtn');

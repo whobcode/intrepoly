@@ -2,6 +2,7 @@
 import { state } from './state.js';
 import { send } from './api.js';
 import { groupColor } from './icons.js';
+import { edition } from './editions.js';
 
 const $ = (id) => document.getElementById(id);
 const RESULT_SHOWS_MS = 8000;
@@ -79,7 +80,7 @@ function refreshTradeModal(gs) {
   // Group properties by owner and color
   const mine = gs.squares.filter(s => s.ownerId === state.playerId);
   const theirs = gs.squares.filter(s => s.ownerId !== undefined && s.ownerId === targetId);
-  const groupLabel = g => g?.replace('-', ' ') || 'misc';
+  const groupLabel = g => g === 'railroad' ? `${edition().ride}s` : g?.replace('-', ' ') || 'misc';
   const addGrouped = (list, squares) => {
     const byGroup = new Map();
     for (const s of squares) {

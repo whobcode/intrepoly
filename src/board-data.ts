@@ -37,6 +37,8 @@ export interface WebSocketMessage {
 // Game state type
 export interface GameState {
   gameId: string;
+  /** Which board names and cards are in play (see editions.ts). Missing in older games: classic. */
+  edition?: 'classic' | 'christmas' | 'memphis';
   players: Player[];
   squares: Square[];
   chanceDeck: number[];

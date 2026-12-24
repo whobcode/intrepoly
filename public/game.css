@@ -436,7 +436,7 @@ button.color-dot:disabled { opacity: .25; cursor: not-allowed; transform: none; 
 .board-right.has-band .cell-anchor { left: var(--band); }
 
 .cell-name {
-  font-size: clamp(6px, 1.16cqw, 13px);
+  font-size: calc(clamp(6px, 1.16cqw, 13px) * var(--fit, 1));
   font-weight: 700;
   line-height: 1.12;
   letter-spacing: .005em;

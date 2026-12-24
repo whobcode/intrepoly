@@ -1028,8 +1028,9 @@ async function handleLobbyCreate(request: Request, env: Env): Promise<Response> 
   // Also add the owner as a member
   await env.monopolyui.prepare('INSERT OR IGNORE INTO lobby_members (room_id, user) VALUES (?, ?)').bind(id, ownerUser).run();
 
-  // Durable Object id from name
-  const doId = env.GAME.idFromName(id);
+  // Set the board edition before anyone sits down
+  const edition = String((await safeJson(request))?.edition || 'classic');
+  await env.GAME.get(env.GAME.idFromName(id)).fetch(`https://game/new-room?edition=${encodeURIComponent(edition)}`);
   return json({ id, gamePath: `/api/game/${id}/websocket`, owner: ownerUser });
 }
 

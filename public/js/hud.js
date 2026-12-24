@@ -1,4 +1,5 @@
 import { state } from './state.js';
+import { edition } from './editions.js';
 import { groupColor } from './icons.js';
 
 const lastMoney = new Map();
@@ -48,7 +49,7 @@ export function updateMoneybar(gameState) {
       if (p.inJail) {
         const j = document.createElement('span');
         j.className = 'jail';
-        j.textContent = ' · In jail';
+        j.textContent = ` · ${edition().jailed}`;
         sub.appendChild(j);
       }
     }
