@@ -62,7 +62,12 @@ export function connect(gameId, { onWelcome, onState, onVideo, onTradeProblem, o
   const ws = new WebSocket(wsUrl);
   setWebSocket(ws);
 
+  // Lets the game tell a closed laptop or lost signal from a player who is thinking.
+  let checkIn;
   ws.onopen = () => {
+    const ping = () => ws.readyState === WebSocket.OPEN && ws.send('{"action":"ping"}');
+    ping();
+    checkIn = setInterval(ping, 25000);
     onOpen && onOpen();
   };
 
@@ -99,7 +104,10 @@ export function connect(gameId, { onWelcome, onState, onVideo, onTradeProblem, o
     }
   };
 
-  ws.onclose = () => onClose && onClose();
+  ws.onclose = () => {
+    clearInterval(checkIn);
+    if (state.ws === ws && onClose) onClose(); // an old connection closing late changes nothing
+  };
   ws.onerror = (err) => onError && onError(err);
 
   return ws;

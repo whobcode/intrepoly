@@ -319,6 +319,13 @@ function reconnect() {
   connectAll(mine);
 }
 
+/** The game connection came back: the server forgot our camera, so send it again. */
+export function resumeVideo() {
+  if (!active) return;
+  reconnects = 0;
+  reconnect();
+}
+
 function stopVideo() {
   run++;
   active = false;

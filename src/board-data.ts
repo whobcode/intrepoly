@@ -24,6 +24,10 @@ export interface Player {
   clientId?: string;
   /** Hot-seat player controlled from the host's device. */
   isLocal?: boolean;
+  /** When a person's last connection dropped. Cleared when they come back. */
+  leftAt?: number;
+  /** AI is taking this person's turns until they come back. */
+  aiPlaying?: boolean;
   modelId?: string;
   personality?: string;
 }

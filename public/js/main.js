@@ -1,6 +1,6 @@
 // Entry point
 import { gameIdFromHash, getCurrentGameId, connect, join, send } from './api.js';
-import { state, setWebSocket } from './state.js';
+import { state } from './state.js';
 import { showGame, hideGame, updateGameStats } from './ui.js';
 import { buildBoard, updateOwners, updateTokens } from './board.js';
 import { updateMoneybar, updateQuickStats, updateEventLog } from './hud.js';
@@ -8,7 +8,7 @@ import { initChatUI } from './chat.js';
 import { renderDice } from './dice.js';
 import { rollDice, buyProperty } from './actions.js';
 import { whoAmI, login, logout } from './auth.js';
-import { initVideoChat, handleVideoMessage } from './video-chat.js';
+import { initVideoChat, handleVideoMessage, resumeVideo } from './video-chat.js';
 import { initBoardLogoCycling } from './board-logo.js';
 import { initStartGame } from './start-game.js';
 import { edition, initEditionSelect, initEditionSwitch, showEdition } from './editions.js';
@@ -100,6 +100,8 @@ function onOpen() {
 function onWelcome(payload) {
   // payload.id is stored in state by api.js; nothing extra here.
   hideStatus(); // connected
+  if (retries) resumeVideo();
+  retries = 0;
   // The game state can arrive before we know which seat is ours (rejoining after a reload),
   // so redraw once the seat is known; otherwise our own turn shows no buttons.
   if (window.__state?.lastGameState) onState(window.__state.lastGameState);
@@ -222,6 +224,8 @@ function updateActions(gs) {
     else if (landed) text = `Buy ${gs.squares[me.position]?.name || 'it'} or put it up for auction.`;
     else if (myTurn) text = 'Build, trade, or end your turn.';
     else if (me?.bankrupt) text = "You're bankrupt. Watching the rest of the game.";
+    else if (current?.aiPlaying) text = `AI is playing for ${current.name}…`;
+    else if (current?.leftAt) text = `${current.name} left. AI takes over if they aren't back in a minute.`;
     else if (current) text = `Waiting for ${current.name}…`;
     hint.textContent = text;
   }
@@ -237,10 +241,30 @@ function onError(err) {
   showStatus(`Connection error. ${err?.message || ''}`.trim());
 }
 
+// Losing the connection used to need a page reload. Now the page keeps trying to get back in.
+let room = null; // the game to go back to; empty after signing out
+let retries = 0;
+let retryTimer;
+
 function onClose() {
   console.log('Disconnected from WebSocket server.');
-  showStatus('Connection lost.');
+  if (!room) return;
+  showStatus('Connection lost. Reconnecting…');
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(openRoom, Math.min(15000, 1000 * 2 ** retries));
 }
+
+function openRoom() {
+  clearTimeout(retryTimer);
+  if (!room) return;
+  if (state.ws && state.ws.readyState <= WebSocket.OPEN) return; // already connected or connecting
+  if (state.ws) retries++;
+  connect(room, { onWelcome, onState, onVideo: handleVideoMessage, onTradeProblem: showTradeProblem, onError, onClose, onOpen });
+}
+
+// Phones drop the connection in the background, so go straight back in when the player returns.
+document.addEventListener('visibilitychange', () => { if (!document.hidden) openRoom(); });
+window.addEventListener('online', openRoom);
 
 async function startGame() {
   // Allow special username to bypass login
@@ -271,9 +295,8 @@ async function startGame() {
   window.__playerCount = savedCount ? parseInt(savedCount, 10) : null;
   window.__isHost = isHost;
 
-  const id = gameIdFromHash();
-  const ws = connect(id, { onWelcome, onState, onVideo: handleVideoMessage, onTradeProblem: showTradeProblem, onError, onClose, onOpen });
-  setWebSocket(ws);
+  room = gameIdFromHash();
+  openRoom();
   // Show the board/controls immediately after clicking Start
   showGame();
   // Initialize board logo cycling
@@ -439,7 +462,8 @@ window.addEventListener('DOMContentLoaded', async () => {
         videoModule.toggleVideo();
       }
     } catch {}
-    // Close WebSocket connection
+    // Close WebSocket connection, and don't go back in
+    room = null;
     if (state.ws && state.ws.readyState === WebSocket.OPEN) {
       state.ws.close();
     }

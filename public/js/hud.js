@@ -32,7 +32,7 @@ export function updateMoneybar(gameState) {
 
     const tag = card.querySelector('.pc-tag');
     const isMe = p.id === state.playerId;
-    tag.textContent = isMe ? 'You' : p.isHuman === false ? 'AI' : '';
+    tag.textContent = isMe ? 'You' : p.isHuman === false ? 'AI' : p.bankrupt ? '' : p.aiPlaying ? 'Away · AI' : p.leftAt ? 'Away' : '';
     tag.classList.toggle('me', isMe);
     tag.hidden = !tag.textContent;
     const token = card.querySelector('.pc-token');

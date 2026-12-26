@@ -12,6 +12,10 @@ const AI_STEP_DELAY_MS = 1500;
 const MAX_NAME_LENGTH = 24;
 /** How long a player has to answer a trade. The game waits, so this can't be open-ended. */
 const TRADE_ANSWER_MS = 60_000;
+/** A player who drops out gets this long to come back before AI plays their turns. */
+const AWAY_GRACE_MS = 60_000;
+/** Browsers check in every 25 seconds; one this quiet is gone (closed laptop, lost signal). */
+const SILENT_MS = 90_000;
 const JAIL_CARD_VALUE = 50;
 /** Token colors handed out when a player hasn't picked one, or someone already has it. */
 // The ones that look like an AI player's color come last.
@@ -75,6 +79,8 @@ export class Game implements DurableObject {
   socketUsers: Map<WebSocket, string | undefined> = new Map();
   /** Connections with a camera or mic on, and where the media server has their tracks. */
   videoPublishers: Map<WebSocket, VideoPublisher> = new Map();
+  /** When each connection last checked in. Pages from before check-ins existed are not listed. */
+  lastPing: Map<WebSocket, number> = new Map();
 
   /**
    * Creates a new Game instance.
@@ -142,26 +148,93 @@ export class Game implements DurableObject {
 
   /**
    * Single alarm drives everything that happens without a human click:
-   * closing auctions, trade answers, AI turns, and skipping a bankrupt player's turn.
+   * closing auctions, trade answers, AI turns, taking over for players who left,
+   * and skipping a bankrupt player's turn.
    */
   async alarm() {
     if (!this.gameState) await this.initialize();
     const gs = this.gameState;
     if (!gs) return;
 
+    const dropped = this.dropSilent();
+    const current = gs.players[gs.currentPlayerId];
+    if (!dropped && !gs.auction && !gs.trade && current?.isHuman && !current.bankrupt && !current.leftAt) {
+      // Only checking that the player is still there, and they are.
+      await this.scheduleAlarm();
+      return;
+    }
+
     await this.checkAuctionDeadline();
     await this.checkTrade();
 
-    const current = gs.players[gs.currentPlayerId];
     if (gs.status !== 'finished' && !gs.auction && !gs.trade && current) {
       if (current.bankrupt) {
         await this.nextTurn();
-      } else if (!current.isHuman && this.sessions.length > 0) {
-        await this.aiStep(current.id);
+      } else {
+        if (current.isHuman && !current.aiPlaying && current.leftAt && this.playerIds.size > 0
+          && Date.now() >= current.leftAt + AWAY_GRACE_MS) {
+          current.aiPlaying = true;
+          gs.log.push(`${current.name} left. AI is playing for them until they come back.`);
+        }
+        if (this.aiMoves(current)) await this.aiStep(current.id);
       }
     }
 
     await this.updateAndBroadcast();
+  }
+
+  /** True when AI makes this player's moves: AI seats, and people who left while others play on. */
+  private aiMoves(p: Player): boolean {
+    return p.isHuman ? !!p.aiPlaying && this.playerIds.size > 0 : this.sessions.length > 0;
+  }
+
+  /** The seat whose connection speaks for this player: local players share the host's device. */
+  private seatOf(p: Player): number {
+    return p.isLocal ? this.gameState?.hostPlayerId ?? 0 : p.id;
+  }
+
+  /** Notes who has left the table and who has come back. */
+  private updateAway() {
+    const gs = this.gameState;
+    if (!gs || gs.status === 'finished') return;
+    const here = new Set(this.playerIds.values());
+    for (const p of gs.players) {
+      if (!p.isHuman || p.bankrupt) continue;
+      if (!here.has(this.seatOf(p))) {
+        p.leftAt ??= Date.now();
+        continue;
+      }
+      if (p.aiPlaying) gs.log.push(`${p.name} is back.`);
+      delete p.leftAt;
+      delete p.aiPlaying;
+    }
+  }
+
+  /** Forgets a closed connection. */
+  private forget(ws: WebSocket) {
+    this.playerIds.delete(ws);
+    this.lastPing.delete(ws);
+    this.dropVideo(ws);
+    this.socketUsers.delete(ws);
+    this.sessions = this.sessions.filter((session) => session !== ws);
+  }
+
+  /** Drops connections that went quiet without closing. Returns true if there were any. */
+  private dropSilent(): boolean {
+    const gs = this.gameState;
+    let dropped = false;
+    for (const [ws, at] of [...this.lastPing]) {
+      if (Date.now() - at < SILENT_MS) continue;
+      const seat = this.playerIds.get(ws);
+      this.forget(ws);
+      try { ws.close(1001, 'No check-in'); } catch {}
+      if (seat !== undefined && ![...this.playerIds.values()].includes(seat)) {
+        // They were really gone from their last check-in, so the wait starts there.
+        for (const p of gs?.players || []) if (p.isHuman && this.seatOf(p) === seat) p.leftAt ??= at;
+      }
+      dropped = true;
+    }
+    return dropped;
   }
 
   /**
@@ -176,10 +249,22 @@ export class Game implements DurableObject {
       when = gs.auction.endTime;
     } else if (gs.trade) {
       const answering = gs.players.find(p => p.id === gs.trade!.recipientId);
-      when = answering?.isHuman ? gs.trade.expiresAt ?? Date.now() : Date.now() + AI_STEP_DELAY_MS;
+      when = answering?.isHuman && !answering.aiPlaying ? gs.trade.expiresAt ?? Date.now() : Date.now() + AI_STEP_DELAY_MS;
     } else if (gs.status !== 'finished' && this.sessions.length > 0) {
       const current = gs.players[gs.currentPlayerId];
-      if (current && (current.bankrupt || !current.isHuman)) when = Date.now() + AI_STEP_DELAY_MS;
+      if (current) {
+        const soon = Date.now() + AI_STEP_DELAY_MS;
+        if (current.bankrupt || this.aiMoves(current)) {
+          when = soon;
+        } else if (current.leftAt) {
+          if (this.playerIds.size > 0) when = Math.max(soon, current.leftAt + AWAY_GRACE_MS);
+        } else {
+          // Look again later in case the player on turn goes quiet.
+          const seat = this.seatOf(current);
+          const pings = [...this.lastPing].filter(([ws]) => this.playerIds.get(ws) === seat).map(([, at]) => at);
+          if (pings.length) when = Math.max(soon, Math.max(...pings) + SILENT_MS);
+        }
+      }
     }
     if (when === undefined) return;
     const existing = await this.state.storage.getAlarm();
@@ -280,6 +365,10 @@ export class Game implements DurableObject {
       try {
         const message: WebSocketMessage = JSON.parse(msg.data as string);
 
+        if (message.action === 'ping') {
+          if (this.sessions.includes(ws)) this.lastPing.set(ws, Date.now());
+          return;
+        }
         if (message.action === 'join') {
             // A room opened straight from its link has no edition yet; the first player's pick counts.
             const edition = editionId(message.payload?.edition);
@@ -312,14 +401,13 @@ export class Game implements DurableObject {
 
     const closeOrErrorHandler = () => {
       const playerId = this.playerIds.get(ws);
-      if (playerId !== undefined) {
-          // Handle player disconnect logic if needed (e.g., mark as inactive)
-          console.log(`Player ${playerId} disconnected.`);
-          this.playerIds.delete(ws);
-      }
-      this.dropVideo(ws);
-      this.socketUsers.delete(ws);
-      this.sessions = this.sessions.filter((session) => session !== ws);
+      this.forget(ws);
+      // Answer the browser's goodbye, or its side stays half-closed and never reconnects.
+      try { ws.close(); } catch {}
+      if (playerId === undefined) return;
+      console.log(`Player ${playerId} disconnected.`);
+      // Starts the wait before AI takes over.
+      this.updateAndBroadcast().catch((e) => console.error('Saving a departure failed:', e));
     };
 
     ws.addEventListener('close', closeOrErrorHandler);
@@ -340,6 +428,10 @@ export class Game implements DurableObject {
   async addPlayer(ws: WebSocket, rawName: unknown, rawColor: unknown, rawClientId?: unknown, playerCount?: number, isHost?: boolean): Promise<void> {
     if (!this.gameState) {
         return;
+    }
+    if (this.playerIds.size === 0) {
+      // First one back after everybody left: the others get a fresh chance to return too.
+      for (const p of this.gameState.players) { delete p.leftAt; delete p.aiPlaying; }
     }
     const user = this.socketUsers.get(ws);
     const clientId = sanitizeClientId(rawClientId);
@@ -466,6 +558,7 @@ export class Game implements DurableObject {
    */
   async updateAndBroadcast(): Promise<void> {
       if (!this.gameState) return;
+      this.updateAway();
       await this.checkEndGame();
       // It's better to let the alarm handle the auction deadline check
       // await this.checkAuctionDeadline();
@@ -1607,7 +1700,7 @@ export class Game implements DurableObject {
     const gs = this.gameState;
     if (!gs) return;
     const player = gs.players.find(p => p.id === playerId);
-    if (!player || player.isHuman || player.bankrupt || gs.currentPlayerId !== playerId) return;
+    if (!player || !this.aiMoves(player) || player.bankrupt || gs.currentPlayerId !== playerId) return;
 
     switch (gs.turnState) {
       case 'rolling':
@@ -1627,7 +1720,7 @@ export class Game implements DurableObject {
         const price = sq.price ?? 0;
         const shouldBuy = player.money >= price && await this.aiDecideBuy(player, sq);
         // The model call is slow; make sure nothing changed while waiting.
-        if (gs.currentPlayerId !== playerId || gs.turnState !== 'LandedOnUnownedProperty') return;
+        if (!this.aiMoves(player) || gs.currentPlayerId !== playerId || gs.turnState !== 'LandedOnUnownedProperty') return;
         if (shouldBuy) await this.buyProperty(playerId);
         else await this.declineToBuyProperty(playerId);
         return;
@@ -1996,6 +2089,9 @@ export class Game implements DurableObject {
     const to = gs.players.find(p => p.id === gs.trade!.recipientId);
     if (!from || !to || gs.status === 'finished') {
       this.closeTrade('cancelled', 'The trade was cancelled.');
+    } else if (to.aiPlaying) {
+      // AI keeps a missing player's turns going, but doesn't trade their things away.
+      this.closeTrade('declined', `${to.name} is away and can't answer ${from.name}'s trade.`);
     } else if (!to.isHuman) {
       const refusal = this.tradeProblem(gs.trade) ? undefined : this.aiTradeRefusal(gs.trade, to);
       if (refusal) this.closeTrade('declined', `${to.name} declined ${from.name}'s trade: ${refusal}`);
